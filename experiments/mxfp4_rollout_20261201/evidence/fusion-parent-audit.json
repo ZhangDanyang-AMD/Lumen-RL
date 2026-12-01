@@ -1,0 +1,56 @@
+{
+  "status": "artifacts_verified",
+  "candidate_promoted": false,
+  "timing_claim": "single ABBA block showed no speedup; no statistical regression claim",
+  "model_numeric_pass": true,
+  "checked_byte_equal_pairs": 180,
+  "artifact_hashes_verified": 11,
+  "steps": [
+    {
+      "name": "verify-numeric",
+      "exit_code": 0,
+      "cleanup_exit_code": 0,
+      "post_idle_exit_code": 0
+    },
+    {
+      "name": "A1-baseline",
+      "exit_code": 0,
+      "cleanup_exit_code": 0,
+      "post_idle_exit_code": 0
+    },
+    {
+      "name": "B1-fusion",
+      "exit_code": 0,
+      "cleanup_exit_code": 0,
+      "post_idle_exit_code": 0
+    },
+    {
+      "name": "B2-fusion",
+      "exit_code": 0,
+      "cleanup_exit_code": 0,
+      "post_idle_exit_code": 0
+    },
+    {
+      "name": "A2-baseline",
+      "exit_code": 0,
+      "cleanup_exit_code": 0,
+      "post_idle_exit_code": 0
+    }
+  ],
+  "all_four_arms_output_hashes_equal": true,
+  "median_wall_ms_by_arm": {
+    "A1-baseline": 3381.495037,
+    "B1-fusion": 3502.022271,
+    "B2-fusion": 3417.165772,
+    "A2-baseline": 3491.069351
+  },
+  "baseline_over_fusion": 0.9932616869623644,
+  "candidate_wall_change_fraction": 0.006784025927993875,
+  "paired_ratios": [
+    0.9655835329780518,
+    1.0216271565182937
+  ],
+  "campaign_sha256": "9dd291a6fdca5a4ee86d1756a1a1e49f35779707cbe3d583cad159519d5776f9",
+  "clock_audit_pass": false,
+  "performance_qualified": false
+}

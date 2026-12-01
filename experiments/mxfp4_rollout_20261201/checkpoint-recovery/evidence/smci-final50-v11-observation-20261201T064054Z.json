@@ -1,0 +1,172 @@
+{
+  "utc": "2026-12-01T06:40:54.338678+00:00",
+  "run_root": "/data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201",
+  "run_root_exists": true,
+  "owned_wrapper_pid": 1272730,
+  "owned_wrapper_live": false,
+  "run-status.json": {
+    "exit_code": 10,
+    "snapshot_inventory_exit": 1,
+    "run_id": "bf16-final50-smci-v11-20261201",
+    "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+    "end_utc": "2026-12-01T06:36:21Z",
+    "snapshot_inventory": "snapshot-inventory.json"
+  },
+  "wrapper-exit.json": {
+    "exit_code": 10,
+    "cleanup_checked": true,
+    "numa_changed": false
+  },
+  "launch-resource-receipt.json": {
+    "status": "pass",
+    "utc": "2026-12-01T03:17:56.283381+00:00",
+    "durable_root": "/data2/xdai/bf16-final50-resume-20261201/results",
+    "durable_free_bytes": 1548569190400,
+    "durable_required_bytes": 166000000000,
+    "checkpoint_space_reserve_bytes": 160000000000,
+    "snapshot_atomic_replace_reserve_bytes": 6000000000,
+    "numa_balancing": 0,
+    "numa_changed": false
+  },
+  "preflight": {
+    "status": "pass",
+    "source_sha256": "4439471c6c220a920773d24c4ea58b80c10b798c06684bd2282f96013b243ac2",
+    "template_sha256": "e5284c2772267bda08959cbb1b51be15cfdd5f4cdcc6412e620ec889c832781b",
+    "lumen_manifest_sha256": "bd933f63a52139b5ab230d1c175dd59f5c9a87d0d307cd9b93893198efeb88e6",
+    "image_digest": "03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+    "runtime_file_count": 14,
+    "durable_free_bytes": 1548573368320,
+    "numa_balancing": 0
+  },
+  "idle_gates": {
+    "gpu-idle-before.json": {
+      "status": "pass",
+      "sample_count": 3,
+      "world_size": 8
+    },
+    "gpu-idle-after-exit.json": {
+      "status": "pass",
+      "sample_count": 3,
+      "world_size": 8
+    },
+    "gpu-idle-before-training.json": {
+      "status": "pass",
+      "sample_count": 3,
+      "world_size": 8
+    },
+    "gpu-idle-after-kfd.json": {
+      "status": "pass",
+      "sample_count": 3,
+      "world_size": 8
+    },
+    "gpu-idle-after-training-settled.json": {
+      "status": "pass",
+      "sample_count": 3,
+      "world_size": 8
+    }
+  },
+  "cpu-preflight.log": {
+    "bytes": 60915,
+    "pass_marker": true,
+    "sha256": "7ee7c2530e96429e7b7c67a8e78322f2bb5b543ca12ecbe2cc034704bd6c746c"
+  },
+  "kfd-smoke.log": {
+    "bytes": 38,
+    "pass_marker": true,
+    "sha256": "b66735481d206ffb14202193d1f87291ec9025ee460caa0aa7ca8f64afed67e0"
+  },
+  "owned_training_container": {
+    "cid": "831ed86cae5ce2a2dd6ee3fdd2ec423a39357882d272821b344f3bb3ffffc323",
+    "inspect_exit": 1,
+    "inspect_stderr": "Error: No such object: 831ed86cae5ce2a2dd6ee3fdd2ec423a39357882d272821b344f3bb3ffffc323\n"
+  },
+  "log_bytes": 49837110,
+  "log_mtime_utc": "2026-12-01T06:36:18.935817+00:00",
+  "last_metrics": [
+    {
+      "step": "49",
+      "actor/grad_norm": "0.107661",
+      "actor/loss": "-0.00113092",
+      "actor/lr": "9.96176e-07",
+      "mismatch/k3_kl": "0.000355277",
+      "reward/accuracy": "0.443359",
+      "rollout_corr/k3_kl": "0.000348335",
+      "timing_s/gen": "224.044",
+      "timing_s/save_checkpoint": "0",
+      "timing_s/step": "253.433",
+      "timing_s/update_actor": "21.1623",
+      "train/num_gen_batches": "1"
+    },
+    {
+      "step": "50",
+      "actor/grad_norm": "0.0899767",
+      "actor/loss": "0.00913496",
+      "actor/lr": "9.95977e-07",
+      "mismatch/k3_kl": "0.000270665",
+      "reward/accuracy": "0.433594",
+      "rollout_corr/k3_kl": "0.000265877",
+      "timing_s/gen": "224.765",
+      "timing_s/save_checkpoint": "0",
+      "timing_s/step": "661.998",
+      "timing_s/update_actor": "24.2225",
+      "train/num_gen_batches": "1"
+    }
+  ],
+  "completed_steps_in_log_window": 50,
+  "log_window_complete": true,
+  "latest_actor_phases": {
+    "0": {
+      "rank": 0,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "1": {
+      "rank": 1,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "2": {
+      "rank": 2,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "3": {
+      "rank": 3,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "4": {
+      "rank": 4,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "5": {
+      "rank": 5,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "6": {
+      "rank": 6,
+      "phase": "update_done",
+      "sequence": 50
+    },
+    "7": {
+      "rank": 7,
+      "phase": "update_done",
+      "sequence": 50
+    }
+  },
+  "bf16_ready_replicas_in_window": 8,
+  "graph64_capture_workers_in_window": 8,
+  "error_marker_counts": {
+    "Traceback (most recent call last)": 0,
+    "HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION": 0,
+    "FINAL50_DOCKER_EXIT": 0,
+    "RuntimeError:": 0
+  },
+  "checkpoint_children": [
+    "latest_checkpointed_iteration.txt",
+    "global_step_50"
+  ],
+  "actor_env_receipt_read_error": "host permission denied and no verified running owned container"
+}

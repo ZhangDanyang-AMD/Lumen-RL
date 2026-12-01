@@ -1,0 +1,53 @@
+{
+  "schema": "native-mxfp4-real-model-gate-v2",
+  "status": "local-driver-not-run",
+  "approved_target_image": "sha256:7e88217bda74072f418157e6f637726030df36537a81209c26b6691971a0b888",
+  "approved_model_path": null,
+  "approved_model_asset": "Qwen3-8B-Base",
+  "model_source_receipt_schema": "native-mxfp4-model-source-mount-v1",
+  "candidate_manifest_sha256": "2ecc3cad4e44f8dad9baa71ff0cdec97f277dead4860e93713a079a7e633f592",
+  "source_sha256": {
+    "model_config": "3bd01d7ad7a2e203ecbbe84e24087a51c6d2a108ee4bcc42d0016bf49564983a",
+    "model_runner": "e90102f131bf9b163b33c2cb39fcc478c88bf8d40a063474e86af0a8b59bc07f",
+    "rlhf_model_runner": "a98580781d1dd0b079e53a5205c0e01d2d546fcea54aec7d9f4defff4f38e280",
+    "weight_updater": "b599eabcb1d21befec0b087dbc99cbced966b0d613da027757cb3322a019832c",
+    "native_quant_main": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81",
+    "native_refit_main": "7885cb7cbb190b7078768b45e44a3cc3ebbe2a4f06597dbfd81474e580017422",
+    "native_preflight": "584a65facfa9298e2d32d50b8b11305e6e57a5ceaed8c0b572d1fcaf0374b490",
+    "async_engine": "b052aa41f3d5381f14e70081e7e79d3f9dd018533764da2a3bce0989d1aed694",
+    "atom_ray_server": "ad50774c13671f5bf911e94aa78ab7b4877300a09010c4f1f0533866995327fb",
+    "region_graph": "fcc3110bc78b7a9ce42931833326f7de0129942f2b3c7b03fad05fc83fe67938",
+    "native_aiter_import_compat": "d0219eebf820bed452e97d100cc876446d061044ec28a371cd2a9da93b9053e4",
+    "rl_compat_sitecustomize": "7058e36da727515f33e0cfffe7709a93a2de3532b42562f5a15ae94680f75ec6",
+    "rl_boot_sitecustomize": "5566ba81b9f3cb3559ea2031b9c0440d065dc2ef06365e41468a0a909057c9de",
+    "rl_trainer_rollout_config": "219d64426625d77c7a360b4ec9ee2d607f671190efa6f9eafd617211174bd6cd",
+    "aiter_gemm": "4574dbb121e522d30bceeadc655ad5df49773fd6e93b11703b1a4337171ff9aa",
+    "aiter_config": "1f01d747ae1ca9ba033df2bad129188b883d76c0b5e96177e76a73e149b9ef38",
+    "aiter_gemm_common": "2521f6a893409f91a06bdc3e056abcf86e708de5a9d27e3b5dafdfc4fd45e662",
+    "aiter_weight_shuffle": "bfa866749e061e31009863c4097ae88bd3f732f77b42478ddb44f906d0db5723",
+    "aiter_scale_shuffle": "60130c5bca2d4c67b702a50247621c7a557737ee63c43dd4aa1dfe8e3308d635",
+    "final_base_config": "cd9b31f822b06c47535fcf9fb33bb98cbce103316f6278fb144a5681ea28722c",
+    "final_config_generator": "e28a1e52016d0efbbb2756a06b8b417eea7c485cfba5bad92246311163fecf81"
+  },
+  "integration_gate": {
+    "tensor_parallel_size": 1,
+    "workers": 1,
+    "mxfp4_target_count": 144,
+    "qkv_linears": 36,
+    "o_linears": 36,
+    "selected_linear_count": 72,
+    "request_graph_key": [1, 0],
+    "prefill_tokens": 32768,
+    "prefill_prompt_lengths": [16384, 16384],
+    "prefill_max_num_batched_tokens": 32768,
+    "expected_asm_kernel": "_ZN5aiter45f4gemm_bf16_per1x32Fp4_BpreShuffle_256x256_psE"
+  },
+  "required_environment": {
+    "LUMEN_ATOM_MXFP4_NATIVE_A4W4_ASM": "1",
+    "LUMEN_ATOM_NATIVE_MXFP4_GRAPH": "1",
+    "LUMEN_ATOM_MXFP4_2D": "1",
+    "LUMEN_ATOM_RL_PATCH": "1",
+    "LUMEN_ATOM_MAIN_LIFECYCLE": "1",
+    "ATOM_USE_FP4_NON_SHUFFLE_TRITON_GEMM": "1"
+  }
+}

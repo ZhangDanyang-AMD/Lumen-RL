@@ -1,0 +1,73 @@
+{
+  "executable": "/opt/venv/bin/python",
+  "modules": {
+    "aiter": {
+      "expected_root": "/app/aiter-test",
+      "matched_paths": [
+        "/app/aiter-test/aiter/__init__.py",
+        "/app/aiter-test/aiter"
+      ],
+      "module_paths": [
+        "/app/aiter-test/aiter/__init__.py",
+        "/app/aiter-test/aiter"
+      ]
+    },
+    "atom": {
+      "expected_root": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a",
+      "matched_paths": [
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a/atom/__init__.py",
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a/atom"
+      ],
+      "module_paths": [
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a/atom/__init__.py",
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a/atom"
+      ]
+    },
+    "lumen": {
+      "expected_root": "/runtime/src",
+      "matched_paths": [
+        "/runtime/src/lumen/__init__.py",
+        "/runtime/src/lumen"
+      ],
+      "module_paths": [
+        "/runtime/src/lumen/__init__.py",
+        "/runtime/src/lumen"
+      ]
+    },
+    "lumenrl": {
+      "expected_root": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final",
+      "matched_paths": [
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl/__init__.py",
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl"
+      ],
+      "module_paths": [
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl/__init__.py",
+        "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl"
+      ]
+    }
+  },
+  "python": "3.12.3 (main, Mar 23 2026, 19:04:32) [GCC 13.3.0]",
+  "schema": "rl2-module-import-receipts/v1",
+  "sys_path": [
+    "/app/aiter-test/aiter/jit/utils",
+    "/app/aiter-test",
+    "/app/aiter-test/aiter/jit/utils/",
+    "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/results/rl2-native7e-mx-final3-20261129-v2-rack65",
+    "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/results/rl2-native7e-mx-final3-20261129-v2-rack65/rl_compat",
+    "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/rl_patch_boot",
+    "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final",
+    "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/ATOM-main-456ba2a",
+    "/runtime/src",
+    "/work/deps",
+    "/workspace/runtime-deps",
+    "/workspace/python-deps",
+    "/usr/lib/python312.zip",
+    "/usr/lib/python3.12",
+    "/usr/lib/python3.12/lib-dynload",
+    "/opt/venv/lib/python3.12/site-packages",
+    "__editable__.atom-0.1.3.dev1542+g4f9c6e71a.finder.__path_hook__",
+    "__editable__.megatron_core-0.15.0rc8.finder.__path_hook__",
+    "/opt/venv/lib/python3.12/site-packages/apex-1.14.0a0-py3.12-linux-x86_64.egg",
+    "/work/deps/setuptools/_vendor"
+  ]
+}

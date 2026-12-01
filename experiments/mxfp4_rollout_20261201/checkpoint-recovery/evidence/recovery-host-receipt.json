@@ -1,0 +1,31 @@
+{
+  "status": "reconstructed_postexit_evidence",
+  "original_runner_exit": 10,
+  "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+  "source_pins": {
+    "smci_v10_snapshot_inventory.py": "301914418154c2303aaa25d491a5d32a228d87531e9de6fa5a8bced656dadf4b",
+    "rl2_summarize.py": "bb8123722fa4766b235ca96bc0c7ed50ab2515a753eaba2550fc65a79b733ef2"
+  },
+  "run_root": "/data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201",
+  "output_root": "/data2/xdai/bf16-final50-resume-20261201/results/v11-postexit-cpu-recovery-20261201",
+  "receipts": [
+    {
+      "kind": "inventory",
+      "cid": "b66dbf8797d32059d453263c5e625af77d778f7b1b127ed59497aa1277e5ae2c",
+      "exit_code": 0,
+      "cleanup": true,
+      "original_runner_exit": 10,
+      "run_root_readonly": true,
+      "gpu_devices_exposed": false
+    },
+    {
+      "kind": "summary",
+      "cid": "2a2afb700945bf144acf3a1a7f5428be107cd27ec9ff0aea1c1ab1bb3244d13d",
+      "exit_code": 0,
+      "cleanup": true,
+      "original_runner_exit": 10,
+      "run_root_readonly": true,
+      "gpu_devices_exposed": false
+    }
+  ]
+}

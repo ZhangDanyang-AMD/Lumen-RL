@@ -1,5 +1,7 @@
 # LumenRL
 
+This branch contains the [2026-12-01 MXFP4 rollout experiment freeze](experiments/mxfp4_rollout_20261201/README.md). Its measured runtime source is isolated under that directory; the top-level package is the preserved host baseline. This is a research checkpoint, not a performance-qualified release.
+
 An AMD native **Post-Training Framework for LLMs**, powered by [Lumen](https://github.com/ZhangDanyang-AMD/Lumen) (quantized training) and [ATOM](https://github.com/ROCm/ATOM) (optimized inference). LumenRL supports both **RL post-training** (GRPO, DAPO, PPO) and **Speculative Decoding Draft Distillation (SDDD)** on AMD GPUs.
 
 ---

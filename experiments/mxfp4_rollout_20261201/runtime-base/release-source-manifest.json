@@ -1,0 +1,790 @@
+{
+  "source_root": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final",
+  "scope": "lumenrl/tests/examples source and configuration only; no model/data/tensors or git metadata",
+  "files": {
+    "lumenrl/__init__.py": {
+      "sha256": "4b4602063b87d995945372f6aeb025cc6dcc479a2f4050d367ad848375190e1a",
+      "bytes": 185
+    },
+    "lumenrl/tests/_legacy_round_assembly.py": {
+      "sha256": "1f588891518f988ded6e1fd5a50ac45e92765b7761238156c73a0b6cb7a0878a",
+      "bytes": 3312
+    },
+    "lumenrl/tests/test_dynamic_sampling_pairing.py": {
+      "sha256": "bd25632012a926cc3a336025b0dcbbe37fff2d6e99e6295668d10986003fac48",
+      "bytes": 10857
+    },
+    "lumenrl/rewards/__init__.py": {
+      "sha256": "8226a10ae0fc8408273b4aab3b00396a0aac9ae579740d978a58b8b96fe55ce0",
+      "bytes": 179
+    },
+    "lumenrl/rewards/math_reward.py": {
+      "sha256": "a2b3d6484109cacb33ef67d7d2e9c9ee3ba9602dcc2a063a0a32ae71761ea604",
+      "bytes": 9875
+    },
+    "lumenrl/quantization/fp8_kv_cache.py": {
+      "sha256": "fd4be816c1c20d25fa1bf1e0ddf1a6a131550ac55b336639c01b038c3bfb35d8",
+      "bytes": 3013
+    },
+    "lumenrl/quantization/__init__.py": {
+      "sha256": "b1f9593aace56e6ccd6a4ce1afb01d97f8925c5f2e00b11cf773dd1010009c8f",
+      "bytes": 807
+    },
+    "lumenrl/quantization/weight_quantizer.py": {
+      "sha256": "224f6aa48860fe592d93c84db799db91fd72be8ec9688d7b8535a92abb2a7ee4",
+      "bytes": 5557
+    },
+    "lumenrl/quantization/fp8_training.py": {
+      "sha256": "ed6d19509c153e24d9e6b1bc80288ce6e3518a994423e7f0ebdba4546a753881",
+      "bytes": 5377
+    },
+    "lumenrl/quantization/rollout_correction.py": {
+      "sha256": "61a81fc64bad71ac2734458d843b72a0ec5a1d2776be4d793f1434eee7559d04",
+      "bytes": 893
+    },
+    "lumenrl/quantization/fp8_rollout.py": {
+      "sha256": "c78c45ebcc58bd4e1daab07428993c2c5bd9fe668a5e0b6c6de42d4e8fe6e41e",
+      "bytes": 6304
+    },
+    "lumenrl/quantization/fp8_config.py": {
+      "sha256": "33530606ea4e191a24868244c405fd44fc86a3e56c19ba4144a69d459f82ccda",
+      "bytes": 2173
+    },
+    "lumenrl/transfer/eagle_mooncake_store.py": {
+      "sha256": "4f6240fef4ab212e55d07c0bb7d168246f029cfc02103a4b8876774823388999",
+      "bytes": 25182
+    },
+    "lumenrl/transfer/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "lumenrl/transfer/mooncake_config.py": {
+      "sha256": "8baa73e0c132719dd5a20eb2750876c89783cf00e132a87665ccf202c8da8156",
+      "bytes": 6415
+    },
+    "lumenrl/transfer/mooncake_store.py": {
+      "sha256": "42b31d42a2eb6bf3cc9da98801838af99eb0f66e964c2bc09925c29490bd9ec2",
+      "bytes": 5820
+    },
+    "lumenrl/transfer/mooncake_master.py": {
+      "sha256": "68e0e47a58c9a3562e246637c48ce49e4aaf52b2f7c3f7328f2fddfb1b00e2e2",
+      "bytes": 5176
+    },
+    "lumenrl/transfer/mori_io_store.py": {
+      "sha256": "b97525eb6ca9f3b17befdda2148a1d766e3f8c053daa4152ae3ed8329f0df816",
+      "bytes": 10334
+    },
+    "lumenrl/moe/__init__.py": {
+      "sha256": "f792d21ecf6f9be6f88f54dd49e40a25ff059f4076fed1f35ab5546b3a89e4ed",
+      "bytes": 1326
+    },
+    "lumenrl/moe/r3_scope.py": {
+      "sha256": "8215091b5e07f12818ab586e4ed189571dd31eebdfd80d2f5f5518bb51d73585",
+      "bytes": 2295
+    },
+    "lumenrl/moe/router_precision.py": {
+      "sha256": "90fdeb12db09eafb5b8a5dc859f1a1f2f315095c3b4bb2ba626d73b749afec26",
+      "bytes": 6263
+    },
+    "lumenrl/moe/router_recorder.py": {
+      "sha256": "4d7c08a0e67da6d311b82444da14b88b61c3a5f79fccfb9c53b7a27435abde34",
+      "bytes": 2343
+    },
+    "lumenrl/moe/router_replayer.py": {
+      "sha256": "480ac972f4cceac6f766c34baefcc68484a942d2ccfd23e44242fd77160e8538",
+      "bytes": 2791
+    },
+    "lumenrl/moe/rollout_routing.py": {
+      "sha256": "de6911d7ce1e6fedb846f6b14acdf44410ca908135f714a44f8a8809350253a1",
+      "bytes": 6388
+    },
+    "lumenrl/moe/expert_parallel.py": {
+      "sha256": "b635b6e38d84024491b04061af59a8851eb6d718f4ca0db104485edbcdb9820d",
+      "bytes": 5203
+    },
+    "lumenrl/moe/moe_utils.py": {
+      "sha256": "9571b996ed909d69fc4e90309486258ff9279d0c6fac6de2c2f869b50342638f",
+      "bytes": 7899
+    },
+    "lumenrl/moe/r3_manager.py": {
+      "sha256": "cd47e8036ab80641bf4e5dc8ef9013992d62824f6713ecaf490fa946481cf76c",
+      "bytes": 2805
+    },
+    "lumenrl/trainer/rl_trainer.py": {
+      "sha256": "a75c2d6aba7347a799b3f6068550c02570a84350b302ead1aa24e6166d2abd7e",
+      "bytes": 251439
+    },
+    "lumenrl/trainer/weight_sync.py": {
+      "sha256": "9262703eb09ecfb7b5c4c3fc3d54529e1092aed1eb7915e3908f99e258b2dc85",
+      "bytes": 3744
+    },
+    "lumenrl/trainer/__init__.py": {
+      "sha256": "cef337b175bb5270704d577d9503a9b2e89259e5848baeb7e2d264973fffde24",
+      "bytes": 421
+    },
+    "lumenrl/trainer/main.py": {
+      "sha256": "7f98f41cb905ae04d7faa7372c779a388e8d94b64afc5aaee5ee88097a3d6727",
+      "bytes": 5608
+    },
+    "lumenrl/trainer/async_trainer.py": {
+      "sha256": "b48de0873620d5f05b58fe9df4eab868994b8f16aff2f51e8538df44b34fcd70",
+      "bytes": 32783
+    },
+    "lumenrl/trainer/bf16_optimizer.py": {
+      "sha256": "03d7e3a814af5a62e7e4e5af5297ace3db9210b9b79ed5e061e6d2c3396a4751",
+      "bytes": 8764
+    },
+    "lumenrl/trainer/opd_trainer.py": {
+      "sha256": "26d365fd958429a7e5c1d1b51caf96ccdb07ac4eabb893d7f96c4f617bd5b1a6",
+      "bytes": 31992
+    },
+    "lumenrl/trainer/metric_utils.py": {
+      "sha256": "3457149a634179f69cf93558391bbf74888d9ca36703f90692d3ef847277cc4c",
+      "bytes": 10025
+    },
+    "lumenrl/trainer/message_queue.py": {
+      "sha256": "387bdfbea9f85ffdfc8e129a72af1d36d3393587d75ea7f2c6721a5162901f88",
+      "bytes": 4645
+    },
+    "lumenrl/trainer/spec_distill_trainer.py": {
+      "sha256": "4ef6db120881011a997f1cdb8ee5f12ca7bcc646547e8460494252a66a29e992",
+      "bytes": 103642
+    },
+    "lumenrl/trainer/sft_trainer.py": {
+      "sha256": "3afc7a41bdeec73e304b90678060afe7c1000059f3b2f24efd64a1257195a6f0",
+      "bytes": 10891
+    },
+    "lumenrl/trainer/callbacks.py": {
+      "sha256": "3b7662898a75e0f0ecfb37445c29a775871feff92125743e7d581a213a89ac62",
+      "bytes": 19336
+    },
+    "lumenrl/utils/vocab_parallel.py": {
+      "sha256": "80507179d844c9727162454d5bdc1dd58182f39b3f707c6239f7e3daf3630501",
+      "bytes": 4264
+    },
+    "lumenrl/utils/metrics.py": {
+      "sha256": "43fcedda3d734415f1329cd071beed463a289042374ad38a5c94e0131aa51eee",
+      "bytes": 1663
+    },
+    "lumenrl/utils/__init__.py": {
+      "sha256": "d840ec40df073625092dda41ba1e80d803da5d14cfb4ba074795d57bfe087891",
+      "bytes": 1014
+    },
+    "lumenrl/utils/rng_state.py": {
+      "sha256": "66aa367b2aaaa4b8945b8fe7ce1b50576091159cd67650960541874444565e49",
+      "bytes": 1172
+    },
+    "lumenrl/utils/lr_scheduler.py": {
+      "sha256": "fb0ca5923d59ea99704d8fa7fbafc5223476b64f7233db8e82bcee68e32e0c3d",
+      "bytes": 3307
+    },
+    "lumenrl/utils/logging.py": {
+      "sha256": "a1543b9afca4e7d8489203f905f305046f163147cca0e1379653ad20f650a8ad",
+      "bytes": 903
+    },
+    "lumenrl/utils/independent_process_group.py": {
+      "sha256": "6bd36cd9a1adf6d2377748e2d9b630909ca44108617ed362097ecea9ce9948cb",
+      "bytes": 2327
+    },
+    "lumenrl/utils/distributed.py": {
+      "sha256": "60ac7abb3a84696e7cdeeec2fb81082b49481a557de9c30703ae1960161d349a",
+      "bytes": 2129
+    },
+    "lumenrl/utils/checkpoint.py": {
+      "sha256": "f687eb2aa29a7fba27298eeebb50ead7110324e6026f66d8d0244b3157939b68",
+      "bytes": 4681
+    },
+    "lumenrl/utils/fsdp_utils.py": {
+      "sha256": "4b8bdeee20302ecd49e7a3409fd8cf1b1c4df7bc0557c2a14a2791a7201ac5bb",
+      "bytes": 4672
+    },
+    "lumenrl/utils/flash_attn.py": {
+      "sha256": "b54b8a20107f36c5dc8127720a298afcc428b354433d0ab71afc9804f104161c",
+      "bytes": 3741
+    },
+    "lumenrl/utils/torch_functional.py": {
+      "sha256": "8cd3ddb41ebbb8a68b83907962ec5b13eafb6d7c82f133c3a319e9b40e358310",
+      "bytes": 8218
+    },
+    "lumenrl/utils/ulysses.py": {
+      "sha256": "7b2a12daf8a0f147c3bc27090d8e554e953fd99b5bb540d8a3e28c6cfdb1beea",
+      "bytes": 13077
+    },
+    "lumenrl/utils/profiler.py": {
+      "sha256": "5b9d7c064d43131c23c5bfd2194c3f08c8192292851283434308d226e767fafd",
+      "bytes": 10533
+    },
+    "lumenrl/utils/seqlen_balancing.py": {
+      "sha256": "af89545a1b1efbe1609ecbb7d10b6d9e7e66783a7acd7df3aaa19b395540c9c9",
+      "bytes": 5780
+    },
+    "lumenrl/core/config.py": {
+      "sha256": "539dd62a87011b465138fde2aa308a4ae06e24af61c64f735ef10fb97e8e1dda",
+      "bytes": 44204
+    },
+    "lumenrl/core/teacher_lm_head.py": {
+      "sha256": "f46521f656c44d5e5e470f86123489da9fa62d999ecf12400705f9768523bc6b",
+      "bytes": 4176
+    },
+    "lumenrl/core/__init__.py": {
+      "sha256": "4018817c57992ec51ff5a9349ada12c0bae99f1a9e156c0b87c46e5746d0e113",
+      "bytes": 255
+    },
+    "lumenrl/core/registry.py": {
+      "sha256": "e3d1ab41fa7470defb87f46b6aab9f0d1a292cb98ccdc72457245621869a746f",
+      "bytes": 1769
+    },
+    "lumenrl/core/protocol.py": {
+      "sha256": "070e9687c4b58ace18cfec2dc9aa08acbd1700f5870d12d32889fad6648af5df",
+      "bytes": 19062
+    },
+    "lumenrl/core/types.py": {
+      "sha256": "9bafbf2bb3ff6d86b40b8cd252a1b0996b8cb57807061b246ebafea69caafdb8",
+      "bytes": 450
+    },
+    "lumenrl/algorithms/__init__.py": {
+      "sha256": "741ec61c3696855304984e406946640c13816fc7fa6f0ee89da9c5863b9b32fc",
+      "bytes": 667
+    },
+    "lumenrl/algorithms/ppo.py": {
+      "sha256": "f0f14d4de83cd779e87d9f7bcd30690da3afc0e1c1b2ef2c609e5eff547e5588",
+      "bytes": 2634
+    },
+    "lumenrl/algorithms/grpo.py": {
+      "sha256": "d28f4ce68ac59c27afc226354cdebaefe75714907c9a0617fa32ac19663f7c7a",
+      "bytes": 3867
+    },
+    "lumenrl/algorithms/loss_functions.py": {
+      "sha256": "3091dd42ce3d0b2783a7312dd4ec689bdfcbc8bbc63db9b7549a20e1f73e00fb",
+      "bytes": 18004
+    },
+    "lumenrl/algorithms/base_algorithm.py": {
+      "sha256": "efc64524e1eecfea92031cf600c0f6cc5818db89f8040dfd988263795821b89c",
+      "bytes": 2362
+    },
+    "lumenrl/algorithms/rollout_correction.py": {
+      "sha256": "25404509a9bde63785a3802ac56fff7b56f07695b698cce12967261786659fd0",
+      "bytes": 40429
+    },
+    "lumenrl/algorithms/opd.py": {
+      "sha256": "9a3d413da795df3568b320754c8aade3783b918e3b81d45dd04f874a8f92e291",
+      "bytes": 2849
+    },
+    "lumenrl/algorithms/advantage_estimators.py": {
+      "sha256": "fb41ecbaf558f6b690b924189cb112ec4acffb86c29059d0f7f80808029fe249",
+      "bytes": 26743
+    },
+    "lumenrl/algorithms/dapo_sampling.py": {
+      "sha256": "3d5efb66f4a3653a2387983b2212cf7711d7abb75310e30c289261e582311a3a",
+      "bytes": 3879
+    },
+    "lumenrl/algorithms/dapo.py": {
+      "sha256": "e461ae80880b2811fc6cf13e276421a8deeda753d92446c1be9c193aa0f11e6f",
+      "bytes": 5453
+    },
+    "lumenrl/algorithms/kl_controller.py": {
+      "sha256": "d1df281f195bcf3145c5a522fcfb8d4c20bc69d024fc95591af2ca2272d051a5",
+      "bytes": 6861
+    },
+    "lumenrl/architecture/__init__.py": {
+      "sha256": "ef35454f0f97b1c714bbfa921e5c7d6dad01fad8f8c7bcdb316cfc00e4384651",
+      "bytes": 38
+    },
+    "lumenrl/data/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "lumenrl/data/kimi_k25_parser.py": {
+      "sha256": "7e65684cddd2aea03aea8f4048ecbe92d01e1dbcb2513b8ce1cef0f03905a627",
+      "bytes": 11473
+    },
+    "lumenrl/data/dataset.py": {
+      "sha256": "5847c5da07079d30c6c06c2c2995564f17cacf4a7691ae09164d7cd9053a7726",
+      "bytes": 6115
+    },
+    "lumenrl/data/sft_dataset.py": {
+      "sha256": "a3fcbea870b906480dc11e0361a5d1cce8c43df09f1135ecaf550f77e6cfe363",
+      "bytes": 9878
+    },
+    "lumenrl/plugin/__init__.py": {
+      "sha256": "521678762e2e2c6268989891b7c00b9f8741dd061aa3a2a105e6d75e25318343",
+      "bytes": 79
+    },
+    "lumenrl/plugin/README.md": {
+      "sha256": "b8b81451e44b180d5f8b10620c5c5a7791a9948846485dd1455769bc61e46902",
+      "bytes": 4872
+    },
+    "lumenrl/controller/__init__.py": {
+      "sha256": "9867b66de69c4f3c54f16e73627c50dc389d696e1a11755d8de21554399cc041",
+      "bytes": 760
+    },
+    "lumenrl/controller/worker_group_factory.py": {
+      "sha256": "6595a37ae08f92267cffb48e59ffef9c46c910cf6a6dc499df52b3f04c045b9c",
+      "bytes": 461
+    },
+    "lumenrl/controller/colocation.py": {
+      "sha256": "40a7ffe2f010bf173d126c27b9e7a30a07479d5a626af327c21f86f94ec11a3f",
+      "bytes": 2005
+    },
+    "lumenrl/controller/ray_worker_group.py": {
+      "sha256": "78678ecd23f36bb31ea6c509b5a3c83b36fc9ea54a2993aa19d4bb2df18ea052",
+      "bytes": 18450
+    },
+    "lumenrl/controller/ray_cluster.py": {
+      "sha256": "cc369b81d3be459a6c409431e8e6c71e629cea0a1168ceb0f61e08d40e370b6d",
+      "bytes": 11179
+    },
+    "lumenrl/controller/dispatch.py": {
+      "sha256": "ad68732936c37e7111b67ee1929ce367097158a539bc5a6f2e891d400edec433",
+      "bytes": 10383
+    },
+    "lumenrl/workers/actor_worker.py": {
+      "sha256": "117c03aca33eef599f65c4cd4f67824e9c24952a018389ee444563a6fae676a1",
+      "bytes": 77895
+    },
+    "lumenrl/workers/ref_worker.py": {
+      "sha256": "816da5851f174509949a3c0159c5fc40c3694d2584131643d60c0ae9c9efb99d",
+      "bytes": 2619
+    },
+    "lumenrl/workers/__init__.py": {
+      "sha256": "e8c8e6b965ee74c3f741a6f1b2d23c981be8454390f2609182561a0931d5b5c0",
+      "bytes": 784
+    },
+    "lumenrl/workers/teacher_worker.py": {
+      "sha256": "1b85078dcbdd9ad13f5c896f82d586b99fe042d0c1cc6b248d9fc709e45007ba",
+      "bytes": 5350
+    },
+    "lumenrl/workers/numa_affinity.py": {
+      "sha256": "0ca6821f7747245ad5b8f45398d770b3d131614569a8088e4de40e3995c923f1",
+      "bytes": 4288
+    },
+    "lumenrl/workers/hybrid_worker.py": {
+      "sha256": "07f55fd9e8ad7031abe95287566db93e1ff1317edb5bd163b8e6782594e7e6c8",
+      "bytes": 2207
+    },
+    "lumenrl/workers/rollout_worker.py": {
+      "sha256": "9139e37cc0f018058c64a9dcd5eee47c43cee40c9fb38f4220a704b780d85a72",
+      "bytes": 6158
+    },
+    "lumenrl/workers/reward_worker.py": {
+      "sha256": "bc603ece4dab115b02a5e38856336fda5cf28dbbd74252ddf6cd2829c66afa10",
+      "bytes": 3843
+    },
+    "lumenrl/workers/critic_worker.py": {
+      "sha256": "ac1f3f2930000e4c1423dfaf932fec97eb629d17453e0a4c3013c4936c35b97b",
+      "bytes": 8942
+    },
+    "lumenrl/workers/base_worker.py": {
+      "sha256": "067fa7020078926052a962c3ae4369ef139b41df2f8e1360c62424e1b8a28353",
+      "bytes": 14709
+    },
+    "lumenrl/models/eagle3.py": {
+      "sha256": "ac8a8dc7f8749cb27f4e635c5747e154bf002b75c38712aa2133a5c82e2932e3",
+      "bytes": 28769
+    },
+    "lumenrl/models/__init__.py": {
+      "sha256": "ce6fac9104a632fb123af9a3f88191e1529ade467726df5569cd50d59a8a0907",
+      "bytes": 264
+    },
+    "lumenrl/models/dflash.py": {
+      "sha256": "b7eed1ba2e5484a30f5f3df3fff8ad6bec6afdee71b41068ed4ac3d99df94943",
+      "bytes": 6871
+    },
+    "lumenrl/engine/__init__.py": {
+      "sha256": "807c97387c54ad2fce6b9479f20a8e6e1da480f79866621e5e4bf29076b5acd0",
+      "bytes": 100
+    },
+    "lumenrl/architecture/abc/backends.py": {
+      "sha256": "755ec63a0d9e5a52e2d6e1101e1aea9275447b157a57e878a00feab499b7de16",
+      "bytes": 373
+    },
+    "lumenrl/architecture/abc/worker_roles.py": {
+      "sha256": "0edd7b252615752855214f5f1a1764c2e6235cdd942b05cb34c4f57a1b75d5dd",
+      "bytes": 1518
+    },
+    "lumenrl/architecture/abc/__init__.py": {
+      "sha256": "4589e8745bcc985c17c8f0aaeb8a92aa36098c9c35aa8ceada862869522f18e2",
+      "bytes": 35
+    },
+    "lumenrl/architecture/config/__init__.py": {
+      "sha256": "72638adcc8dee710507ecd9d147d28addbc60079f50b2736eb9a6e61799e914d",
+      "bytes": 31
+    },
+    "lumenrl/architecture/config/assembly_config.py": {
+      "sha256": "958bf413eb3ad16feb26239865ee2d1499b757c90e4ae8ec05a63f8b7fea8115",
+      "bytes": 467
+    },
+    "lumenrl/architecture/assembly/__init__.py": {
+      "sha256": "2da848768eaa3c306f47f750f4be187f411ce3dd83cbed22f7f8974ab755b23d",
+      "bytes": 33
+    },
+    "lumenrl/architecture/assembly/default_bindings.py": {
+      "sha256": "1b70d703e6cde583c6307e13930d90703365b1f6b4535c85862a1d6831d6c48c",
+      "bytes": 2431
+    },
+    "lumenrl/architecture/assembly/runtime_assembler.py": {
+      "sha256": "acf2e2f487a443f125728ac11b5cee9de151ca73b6c8cad43cf096baa0e7f2ca",
+      "bytes": 2166
+    },
+    "lumenrl/architecture/assembly/policy_validator.py": {
+      "sha256": "69f2a14b9bb38c9107d611a0b9094cf42b3b2b85ead6288186f053cb2765ed3d",
+      "bytes": 663
+    },
+    "lumenrl/architecture/registry/__init__.py": {
+      "sha256": "8022a3bb5a111c4d13be9949ad3b4e349ca21c599d35e5a83da9967cf8d3e2d4",
+      "bytes": 32
+    },
+    "lumenrl/architecture/registry/component_registries.py": {
+      "sha256": "1dbe70b81196e442bc23fc5ea395ea6ceb1d623c7b8e97406f48189f6ffe019c",
+      "bytes": 353
+    },
+    "lumenrl/plugin/verl/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "lumenrl/plugin/verl/atom_replica.py": {
+      "sha256": "aa26ba3c3800c5a6337c57cf6d50b0b46503b7ba4176f3083f271105865162a7",
+      "bytes": 7596
+    },
+    "lumenrl/plugin/verl/register.py": {
+      "sha256": "4b064f04c6086aa6b04ac08eff05f8814e9ca97e1ea38594dc20cf87b92a6a93",
+      "bytes": 23675
+    },
+    "lumenrl/plugin/miles/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "lumenrl/plugin/miles/hooks.py": {
+      "sha256": "372d6b833129d614e9c41c174aa296d11973d794a6ef743a6e4c60ac8c0111c3",
+      "bytes": 3487
+    },
+    "lumenrl/plugin/vime/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "lumenrl/plugin/vime/hooks.py": {
+      "sha256": "e4751044ab94037de0c3faa96c6545de12edd56303bba5eff48412995282a442",
+      "bytes": 5943
+    },
+    "lumenrl/engine/inference/prepared_weight_transfer.py": {
+      "sha256": "438b3f3de22c051a72dff6994db508be8562a63c5c62e88230ac0f2ed9e991de",
+      "bytes": 5547
+    },
+    "lumenrl/engine/inference/atom_engine.py": {
+      "sha256": "9a7ba17068a308d2c2e06a60cb33542423407dad11da6ac7093c7116cd19269a",
+      "bytes": 15841
+    },
+    "lumenrl/engine/inference/kv_cache.py": {
+      "sha256": "73ae5233d753ada3d756753c7151c1f39c11f3ff4533b96ac67b0caae6f24127",
+      "bytes": 1729
+    },
+    "lumenrl/engine/inference/generation.py": {
+      "sha256": "1707bc09ef0fd7052a2181af1cc2fcb39795a980c309c32ee30b7f10318a76a7",
+      "bytes": 3928
+    },
+    "lumenrl/engine/inference/weight_loader.py": {
+      "sha256": "6fafb89fdbfb0ebf3fa02a261cc6f5af2f3b37b5bcd93ac417d7c715fcc650f0",
+      "bytes": 2875
+    },
+    "lumenrl/engine/inference/vllm_colocate_worker_ext.py": {
+      "sha256": "de228c45901d9a46f93c76f9aa881397edb9b5e7424ae59e912984d45e9406da",
+      "bytes": 27578
+    },
+    "lumenrl/engine/inference/__init__.py": {
+      "sha256": "d0286cb22cd3aec5bfe6219f2d5a75bb6e3fc516be62328f7039f28415c12c0f",
+      "bytes": 511
+    },
+    "lumenrl/engine/inference/vllm_ray_server.py": {
+      "sha256": "198dd52d6f2fa95ad446286cf7ab3ef3731274fd1696cce60453424782169176",
+      "bytes": 35797
+    },
+    "lumenrl/engine/inference/fp8_weight_quantizer.py": {
+      "sha256": "c10f77c3b7b3a034e3fdcc5d21e1bc8ba45222b5fe9d7e69c43ebf77ffe236ce",
+      "bytes": 5904
+    },
+    "lumenrl/engine/inference/weight_integrity.py": {
+      "sha256": "8076085ddfea327d13c05080af723e6987ead6afe0264a8efdb6f8878c9ece7a",
+      "bytes": 8755
+    },
+    "lumenrl/engine/inference/atom_moe_weight_sync.py": {
+      "sha256": "a5185d14dd4548e03972df2d4a151cbaad729dff0a7305f34920f36979a9af7b",
+      "bytes": 12843
+    },
+    "lumenrl/engine/inference/vllm_async_worker.py": {
+      "sha256": "420e044f47b221b9fc013e9b67112ecb6d753b45ac15f298e5dccf6a1346e436",
+      "bytes": 10608
+    },
+    "lumenrl/engine/inference/hf_engine.py": {
+      "sha256": "f965f3d9b95fa2aaa48645eaf252b34ab5dc832047ca85b6400a8a59e35c67a1",
+      "bytes": 6725
+    },
+    "lumenrl/engine/inference/model_runner_nocustomar.py": {
+      "sha256": "344deecfd231d9b1dd4f563278059ca67d09f7f3061b88b9dfc88f68dae61487",
+      "bytes": 5392
+    },
+    "lumenrl/engine/inference/atom_teacher_engine.py": {
+      "sha256": "7167e6db7f775adec2f30cc0ba931caf6f3264d4c07bd500cd0f629aa41c71ea",
+      "bytes": 36045
+    },
+    "lumenrl/engine/inference/rdma_protocol.py": {
+      "sha256": "327ff136368a76f83d991dab939189665c02ea697b6ddff1c2f3416ff0444bc9",
+      "bytes": 493
+    },
+    "lumenrl/engine/inference/sglang_teacher_engine.py": {
+      "sha256": "64ccc7ab8e28d3b4a94a064e84f4144d9e31b3e943dfb726cd2a1ff46a666956",
+      "bytes": 23864
+    },
+    "lumenrl/engine/inference/vllm_teacher_engine.py": {
+      "sha256": "f774373a584ccfc5e70755922c0ffede879efef2e2a7c165149d888bcc5bf50a",
+      "bytes": 38653
+    },
+    "lumenrl/engine/inference/vllm_engine.py": {
+      "sha256": "63332687cda876327964742410f9acd1d23484fb6bc78b126a34d85b9512925b",
+      "bytes": 21414
+    },
+    "lumenrl/engine/inference/vllm_fp8_utils.py": {
+      "sha256": "c52e80e63c59192b97b11416785d1f5d4b00b1b4e3fe90eff3145d417ed4c94f",
+      "bytes": 26694
+    },
+    "lumenrl/engine/inference/rdma_weight_transfer.py": {
+      "sha256": "cda9de5b18b3e3ff2956670768dce6bcd3c636c55922e6edabebd6c4cc6862fd",
+      "bytes": 10957
+    },
+    "lumenrl/engine/inference/atom_ray_server.py": {
+      "sha256": "a41f13f1ea8ebff7d5c14b69810c99669bec880f02964654b53b31f24a74583c",
+      "bytes": 49661
+    },
+    "lumenrl/engine/inference/vllm_moe_weight_sync.py": {
+      "sha256": "826379ee2871934020c4cba4b688a0078cee06d53cfd1dcf707e047413081c5d",
+      "bytes": 21310
+    },
+    "lumenrl/engine/inference/vllm_http_engine.py": {
+      "sha256": "1e828428f355fa558557a1678ea022b793e3b2aa25c28c031af90e3b76a0c4be",
+      "bytes": 3757
+    },
+    "lumenrl/engine/inference/bucketed_weight_transfer.py": {
+      "sha256": "a0ddc134f44e5d8af0c733d06f6362afedb75b29d40fcd58f3204e785a7d1f6c",
+      "bytes": 18778
+    },
+    "lumenrl/engine/inference/mori_hidden_states_connector.py": {
+      "sha256": "3dea2386172c32b0da2f128d996109c3bf54e56032d72e6b320e85869ac30ad9",
+      "bytes": 14530
+    },
+    "lumenrl/engine/inference/mooncake_hidden_states_connector.py": {
+      "sha256": "2f74e68a383508e94e60ae60820b2922b9d6ded92f6bc0ef8b90e41727afbb84",
+      "bytes": 15505
+    },
+    "lumenrl/engine/training/atom_op_alignment.py": {
+      "sha256": "6f6b33791160b32cd43f5c9d9e8c4990d376a3cfb6d488812d65629e8bb0759d",
+      "bytes": 30039
+    },
+    "lumenrl/engine/training/fsdp_backend.py": {
+      "sha256": "ebc8cea3d1b27a2fd61bc7d8e3f82dd78fb97c815ee9a8be1c95798732ad92b2",
+      "bytes": 27185
+    },
+    "lumenrl/engine/training/_legacy_training_mxfp4.py": {
+      "sha256": "f89bd79b1fc8853e498daa5564b57b576a55d9260585f7e5055d159e2265754e",
+      "bytes": 2291
+    },
+    "lumenrl/engine/training/mxfp4_exclude.py": {
+      "sha256": "e3659c61fd3e13130a5eb67f80130657ecd5bcb0d36ef316cb6857532c66e468",
+      "bytes": 10129
+    },
+    "lumenrl/engine/training/model_specs.py": {
+      "sha256": "67c7a1cc9f5fc71a7a879ca14e6544f23fe9c9e2ca59bf73500a2eb74ee3ddb2",
+      "bytes": 6091
+    },
+    "lumenrl/engine/training/actor_worker.py": {
+      "sha256": "cc604e4a1e5d79c5e8a009b5191ef69ce5f56fd2ddeffdf541ed23184cf25112",
+      "bytes": 64549
+    },
+    "lumenrl/engine/training/vllm_colocate_worker_ext.py": {
+      "sha256": "8bdb4a04d5519e8b7d7f0de06818a68a150be48453e05d5ef37f0674df5734f1",
+      "bytes": 16974
+    },
+    "lumenrl/engine/training/__init__.py": {
+      "sha256": "7ee4655eb2ce6e4dbb57d4c9cd2f739b7b4a7e9e4c72f0662066709f72b4f2d6",
+      "bytes": 1297
+    },
+    "lumenrl/engine/training/megatron_native_engine.py": {
+      "sha256": "ab963bda68cad7f4cc6f18c6b47dffbec8001fc43cf5c2e4ee4476132e91227d",
+      "bytes": 98021
+    },
+    "lumenrl/engine/training/fsdp_chunk_cat_fallback.py": {
+      "sha256": "3ed971b4056ddbebf143755e90a0dfa10f2d4ea1ef23bc06a17ee4f1ec9e5c02",
+      "bytes": 4109
+    },
+    "lumenrl/engine/training/fp8_weight_quantizer.py": {
+      "sha256": "c10f77c3b7b3a034e3fdcc5d21e1bc8ba45222b5fe9d7e69c43ebf77ffe236ce",
+      "bytes": 5904
+    },
+    "lumenrl/engine/training/base_engine.py": {
+      "sha256": "ce04c11bf546405011fa708ff6046a78ebed72903e233482ea461cd0d08f7688",
+      "bytes": 8147
+    },
+    "lumenrl/engine/training/megatron_base_engine.py": {
+      "sha256": "f331bc14e8244f579476cd5f536a71f8795517f77298611965d8c8d2b5758b34",
+      "bytes": 27843
+    },
+    "lumenrl/engine/training/streamed_adam.py": {
+      "sha256": "1e5c6be0e4f727a4c5b8eb163193e6bc279d9232314e8bf489313082fdf41fc4",
+      "bytes": 6690
+    },
+    "lumenrl/engine/training/megatron_engine.py": {
+      "sha256": "2bc673ad747bf7acbadf6c5f694934c9097b66cf9309a9a99a970caf89a58f9e",
+      "bytes": 129781
+    },
+    "lumenrl/engine/training/megatron_lumen_dsv4_engine.py": {
+      "sha256": "e71d8195b40e5e348c307cd9ce8325604b41f22936335b4d243ef019b6ecd9ba",
+      "bytes": 49614
+    },
+    "lumenrl/engine/training/fsdp_engine.py": {
+      "sha256": "465b8f728c204c78124d87da99011db6c80215c89fe45917b4d0c63c7f2f21ac",
+      "bytes": 30195
+    },
+    "lumenrl/engine/training/config.py": {
+      "sha256": "49bb8d05fd13ab7fae6c77ecc6ec2801d73f49bbad5d1b123328aada915d385d",
+      "bytes": 38464
+    },
+    "lumenrl/engine/training/megatron_r3_replay.py": {
+      "sha256": "6905467ec6e9f03afdc5e60f84700924ec032c6f611a90f7e9be723a8a414af5",
+      "bytes": 10949
+    },
+    "lumenrl/engine/training/megatron_te_gemm_compat.py": {
+      "sha256": "03ff3bdce69f27be92544b7fe8428a29224fa06883ac43eb274332366d41cec7",
+      "bytes": 2736
+    },
+    "lumenrl/engine/training/packing.py": {
+      "sha256": "0690133a06ae5e4e5df0681653817c00a83db3d9a444aff04798adcfcf63d6c2",
+      "bytes": 31410
+    },
+    "lumenrl/engine/training/model_registry.py": {
+      "sha256": "a0fe9987025a8d6a79c4b59cf77ea71b5585b67c9c00c75e5322bf96e9fe3120",
+      "bytes": 6658
+    },
+    "lumenrl/engine/inference/atom_patch/aligned_paged_attention.py": {
+      "sha256": "f85bed8a3222699197ce8283132d4b9fcf76c935c4476f00f7b88bcf4d059d21",
+      "bytes": 36642
+    },
+    "lumenrl/engine/inference/atom_patch/aligned_graph.py": {
+      "sha256": "872d49ce1f148b5617d9183eb93427bd91129039e807418147593d786cfbe8b3",
+      "bytes": 23336
+    },
+    "lumenrl/engine/inference/atom_patch/lifecycle_main.py": {
+      "sha256": "db9af4b3b46b3fd59ca711b5d1a6449ec656c1c81dd98d754a6645461214f313",
+      "bytes": 21068
+    },
+    "lumenrl/engine/inference/atom_patch/preflight.py": {
+      "sha256": "ab0cbea0b618024d9ad49b6a9fb420ab9a4fc50e9116a99c439f1162a8307fc1",
+      "bytes": 7019
+    },
+    "lumenrl/engine/inference/atom_patch/__init__.py": {
+      "sha256": "eba1b68f75279589de3556b2ae12160375b9353c3b2cecf2ac8417431232fa4e",
+      "bytes": 287
+    },
+    "lumenrl/engine/inference/atom_patch/refit_main.py": {
+      "sha256": "678abbffc5cf69f9d58b940b107823d844c05170db050f6a08a31bba932f6831",
+      "bytes": 15855
+    },
+    "lumenrl/engine/inference/atom_patch/alignment_main.py": {
+      "sha256": "0109d9cb92e7a95a30ef25b3f4a7d8e4edbc61a84b4b436087eeb53912972610",
+      "bytes": 39166
+    },
+    "lumenrl/engine/inference/atom_patch/decode_profile.py": {
+      "sha256": "2ede41b249f0435925e69f8ad54331baaee3c32a8aee70f4d4570d0623125122",
+      "bytes": 10652
+    },
+    "lumenrl/engine/inference/atom_patch/aiter_main_compat.py": {
+      "sha256": "fd781b0fdff1ac71dde2f939f8fc92019f40b13b4908778997c3caab5fcd9f77",
+      "bytes": 1734
+    },
+    "lumenrl/engine/inference/atom_patch/install.py": {
+      "sha256": "3ad0cf1f1c314ec13694d14a411e4c1bcf596507bde1452b9a7082d8c13d873d",
+      "bytes": 11131
+    },
+    "lumenrl/engine/inference/atom_patch/aligned_kv_pack.py": {
+      "sha256": "bd185a6ed1a18a1f638f88dbd9217af79ab069e9ca9ab2a964350d4118238b5d",
+      "bytes": 6045
+    },
+    "lumenrl/engine/inference/atom_patch/quant_main.py": {
+      "sha256": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81",
+      "bytes": 15782
+    },
+    "lumenrl/engine/training/bridges/dsv3.py": {
+      "sha256": "09c2cde39ce71667ae2500f4c0a3c1cdeb096738ed8db9109d98d4f83fc59790",
+      "bytes": 20381
+    },
+    "lumenrl/engine/training/bridges/__init__.py": {
+      "sha256": "033e7d4c37865b3032bb86981076a8d18e22fc746f1df7a7a626db2fad3d282b",
+      "bytes": 358
+    },
+    "lumenrl/engine/training/bridges/gpt.py": {
+      "sha256": "f2e2b91b1752ac73680e8a75fe1e9c0985a396857dab96e771ebcd56255cdb98",
+      "bytes": 16266
+    },
+    "lumenrl/engine/training/bridges/core.py": {
+      "sha256": "139607a7bd700fdd814bf81fae17c207ca09883ef9951bc1568dadec0efde54d",
+      "bytes": 10664
+    },
+    "lumenrl/engine/training/bridges/dsv4.py": {
+      "sha256": "f26e3c8a986d15a109033d35d4b2d989d93aacbdae751c7a420832cd3a8515c0",
+      "bytes": 22514
+    },
+    "tests/unit/_legacy_round_assembly.py": {
+      "sha256": "651429f19a816ed3d32e9c70d922937f62645d844c26497780bb86ee1a520361",
+      "bytes": 3228
+    },
+    "tests/unit/test_dynamic_sampling_pairing.py": {
+      "sha256": "73622219a92cdad1a9fa950dcfd5ca0919bf7754b02bd6a2fe246a6bfaef7af4",
+      "bytes": 10602
+    },
+    "tests/unit/test_training_mxfp4_exclude.py": {
+      "sha256": "ebef11c588dbdac87b182574108e335a29d1000000e92f7992622d6b1f94baa5",
+      "bytes": 7856
+    },
+    "tests/unit/test_private_ray_storage_cpu.py": {
+      "sha256": "c5c0920a9456656010a6f14bee523f16766082b3f85b2d28880fbc16c7789cb9",
+      "bytes": 2975
+    },
+    "tests/unit/atom_patch/test_c1_no_fallback_cpu.py": {
+      "sha256": "5be8712cbe886b5fdaf1e80405d5542bed843c9d1d76db43da2ca05e8824a6bf",
+      "bytes": 2381
+    },
+    "tests/unit/atom_patch/test_atom_alignment_main.py": {
+      "sha256": "5db522007cd9ae3a14a06428ac678f39d51dc52bca65e0d00b0bbc1f8afe316f",
+      "bytes": 8022
+    },
+    "tests/unit/atom_patch/test_preflight_cpu.py": {
+      "sha256": "c959116c36cf03ddf67798fc2fdb7aac17811dad1e6c4ae5119ba628995a1c6e",
+      "bytes": 1230
+    },
+    "tests/unit/atom_patch/test_atom_quant_main.py": {
+      "sha256": "cf6f08db601ad05790e01989d65d75f6718f65822f4ec04959fe50afafdcd1df",
+      "bytes": 6875
+    },
+    "tests/unit/atom_patch/test_atom_patch_kv_pack_cpu.py": {
+      "sha256": "323166ab8c72f6230462bf105876ab03f9e22835866b4149b934807f3ea7f965",
+      "bytes": 4777
+    },
+    "tests/unit/atom_patch/test_atom_cuseqlens_k_cache.py": {
+      "sha256": "d8798dc7414f5d9c303b4041a907916e08439331e23099e81768dcd9df83df18",
+      "bytes": 2898
+    },
+    "tests/unit/atom_patch/test_atom_lifecycle_main.py": {
+      "sha256": "6b845d1bf1381422fe441925cc29201d0b2b687ee5ca3fca09f2e7888f5f2ed2",
+      "bytes": 20814
+    },
+    "tests/unit/atom_patch/test_atom_weight_sync_session_cpu.py": {
+      "sha256": "448f5287fb647d298aded98238f2bf026568d2cfa08433aa0bc526c9eb8087c7",
+      "bytes": 2333
+    },
+    "tests/unit/atom_patch/test_smci_gpu_identity_cpu.py": {
+      "sha256": "43af6fd0aee88ead7c9e4c7362567aae48c380f46de996419d58e20ef68b0414",
+      "bytes": 2606
+    },
+    "tests/unit/atom_patch/test_refit_main.py": {
+      "sha256": "fca3d11567f384e34b87b3b0eb84a394b4e1a079d8d11ea4ec4fcc83180b85fa",
+      "bytes": 11617
+    }
+  }
+}

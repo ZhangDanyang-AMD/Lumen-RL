@@ -1,0 +1,15 @@
+{
+  "files": {
+    "wrapper": {
+      "path": "/app/aiter-test/aiter/ops/triton/quant/quant.py",
+      "sha256": "9a92939bc1926715a9cddd98371f3d45b73d77bbfd467f6e57c84f80d8869e48"
+    },
+    "kernel": {
+      "path": "/app/aiter-test/aiter/ops/triton/_triton_kernels/quant/quant.py",
+      "sha256": "e690f3b60c86b5c9e5809eb6e21e5e459be2a5c651d65201f1b776de2d743c63"
+    }
+  },
+  "image": "sha256:7e88217bda74072f418157e6f637726030df36537a81209c26b6691971a0b888",
+  "gpu_device_flags_requested": false,
+  "imports_of_torch_or_aiter": false
+}

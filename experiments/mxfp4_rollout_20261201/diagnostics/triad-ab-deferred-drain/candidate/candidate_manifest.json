@@ -1,0 +1,135 @@
+{
+  "schema": "native-mxfp4-native-caller-candidate-manifest-v1",
+  "status": "isolated_default_off_source_review_candidate",
+  "enabled_by_default": false,
+  "adds_kernel": false,
+  "weight_quantization_changed": false,
+  "lm_head_remains_bf16": true,
+  "exact_12_shape_synthetic_screen_passed": true,
+  "performance_qualified": false,
+  "gpu_or_remote_execution_performed": false,
+  "candidate_files_sha256": {
+    "design.md": "32e316334917b0e96fbb1f8d2e8e0dd8cb31733a6c7280ee4a1ec88d25673981",
+    "native_caller.py": "bf41f2475329aefba278fbe37dc899bf6ad46a46df9de0c0900e58956ae22c63",
+    "native_integration.py": "a68e334387f85835e46159b7627ecbb86a73c286ce90cc9175009a0bbc90f6ed",
+    "native_inventory.py": "77eca2fa42219a34301ffad27fe0c9ac29931f95d291047ad6912d3c85b374c8",
+    "native_model_inventory.json": "b15a108d2dffb7dcb3814e93d8a0088a5143767bdf3504f39e98d31550de6b65",
+    "native_startup_adapter.py": "ccf6902fa55d70e4643db387ac0ddc606abc035f9138edd86c6ec30041649ede",
+    "startup/sitecustomize.py": "225eb1e88a9a2785a33966e8c976a81aaaebc6280303d34c36722c7070ed7983",
+    "test_native_caller_lifecycle.py": "cf7545c749a8b46afffab91ca897aa5b3498dafab54b125ad19b9b74dba478c4",
+    "test_native_integration.py": "5f4e759b5d7b1781f79177cd35747d882598b0f82352be0ba99c6fd3e22ec108",
+    "test_native_startup_adapter.py": "3392d9024772d587f6d88a8eef686f609d0474b03074527c15d07788f53aa264"
+  },
+  "runtime_source_pins": {
+    "hf_model_config": {
+      "path": "Qwen3-8B-Base asset config.json; runtime path resolved from ModelRunner config.model",
+      "sha256": "3bd01d7ad7a2e203ecbbe84e24087a51c6d2a108ee4bcc42d0016bf49564983a",
+      "observed_sha256": null,
+      "verification": "Base config SHA-256 and fields confirmed by parent from rack65 read-only inspection; source bytes are not staged locally"
+    },
+    "final_config": {
+      "path": "outputs/native-final3-mx-v2-terminal-evidence/final-base-longrun.yaml",
+      "sha256": "cd9b31f822b06c47535fcf9fb33bb98cbce103316f6278fb144a5681ea28722c",
+      "observed_sha256": "cd9b31f822b06c47535fcf9fb33bb98cbce103316f6278fb144a5681ea28722c"
+    },
+    "native_refit_main": {
+      "path": "work/current-base-probability-outer-v1/native/merged-atom-patch/refit_main.py",
+      "sha256": "7885cb7cbb190b7078768b45e44a3cc3ebbe2a4f06597dbfd81474e580017422",
+      "observed_sha256": "7885cb7cbb190b7078768b45e44a3cc3ebbe2a4f06597dbfd81474e580017422"
+    },
+    "native_quant_main": {
+      "path": "work/current-base-probability-outer-v1/native/merged-atom-patch/quant_main.py",
+      "sha256": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81",
+      "observed_sha256": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81"
+    },
+    "weight_updater": {
+      "path": "outputs/atom-sleep-source-v1/atom/rollout/weight_updater.py",
+      "sha256": "b599eabcb1d21befec0b087dbc99cbced966b0d613da027757cb3322a019832c",
+      "observed_sha256": "b599eabcb1d21befec0b087dbc99cbced966b0d613da027757cb3322a019832c"
+    },
+    "native_preflight": {
+      "path": "outputs/native-final3-mx-v2-terminal-evidence/merged-atom-patch/native_mxfp4_preflight.py",
+      "sha256": "584a65facfa9298e2d32d50b8b11305e6e57a5ceaed8c0b572d1fcaf0374b490",
+      "observed_sha256": "584a65facfa9298e2d32d50b8b11305e6e57a5ceaed8c0b572d1fcaf0374b490"
+    },
+    "model_runner": {
+      "path": "outputs/atom-public-sampling-source-v1/model_engine/model_runner.py",
+      "sha256": "e90102f131bf9b163b33c2cb39fcc478c88bf8d40a063474e86af0a8b59bc07f",
+      "observed_sha256": "e90102f131bf9b163b33c2cb39fcc478c88bf8d40a063474e86af0a8b59bc07f"
+    }
+  },
+  "performance_evidence": {
+    "steady_state_summary_path": "outputs/native-large-m-phase-guard-steady-v1-root-review.json",
+    "steady_state_summary_sha256": "6b6c3eed46d3f19ee87f44db8077e5977f469d45540e85d8454c19cec7dc759a",
+    "steady_state_source_sha256": "c0f3ad4cb58682c61e44f87a0a267c3d159a07136ecf78e0e5ba97345c1fe619",
+    "steady_shape_count": 12,
+    "steady_samples": 1008,
+    "all_stability_gates_pass": true,
+    "max_order_disagreement": 0.01775,
+    "same_run_plain_over_boundary_ratio": {
+      "qkv_proj_min_max": [
+        1.29,
+        1.378
+      ],
+      "o_proj_min_max": [
+        1.227,
+        1.259
+      ]
+    },
+    "first_phase_guard_archive_sha256": "812aebb94df7adef7b8933c12c0242cba3c9c4964aff65f8fb75feedc22e4a63",
+    "first_run_result_path": "outputs/native-large-m-phase-guard-v1-evidence/output/native-large-m-phase-guard-ab.json",
+    "interpretation": "counterbalanced same-run synthetic operator evidence supports only the exact 12-shape candidate; no model/refit/graph or rollout promotion",
+    "first_run_result_sha256": "644ffe23f06fb659fb5f2540b7999735cf8f5c13e8599bdec86ddb4c8ffae162"
+  },
+  "verification": {
+    "cpu_lifecycle_and_integration_tests": "16 passed",
+    "py_compile": "passed",
+    "hardware_validation": "not performed",
+    "test_command": "python -m unittest discover -v",
+    "compile_command": "python -m py_compile native_caller.py native_integration.py native_inventory.py native_startup_adapter.py test_native_caller_lifecycle.py test_native_integration.py test_native_startup_adapter.py startup/sitecustomize.py"
+  },
+  "source_comparison": {
+    "local_refit_matches_current_final_hash": true,
+    "local_quant_matches_current_final_hash": true,
+    "refit_semantic_delta_from_older_pin": "removed legacy ASM runtime-gate lifecycle hooks; added receipt pid; core pair-completion/generation semantics unchanged",
+    "quant_semantic_delta_from_older_pin": "removed legacy ASM gate dispatch; native MXFP4 recipe and public GEMM path retained"
+  },
+  "integration_gate": {
+    "expected_mxfp4_refit_targets": 144,
+    "expected_registered_qkv_o_linears": 72,
+    "expected_qkv_linears": 36,
+    "expected_o_linears": 36,
+    "full_target_inventory_names": "generated from pinned Base config architecture and native quant/refit rules; cross-checked against saved receipt",
+    "selected_layer_inventory_names": "generated from pinned Base config architecture and native quant/refit rules; cross-checked against saved receipt",
+    "worker_source_pin_locally_verified": true,
+    "hardware_or_remote_validation": "not performed"
+  },
+  "base_model_config": {
+    "path": "Qwen3-8B-Base asset config.json; runtime path resolved from ModelRunner config.model",
+    "sha256": "3bd01d7ad7a2e203ecbbe84e24087a51c6d2a108ee4bcc42d0016bf49564983a",
+    "architecture": {
+      "architectures": [
+        "Qwen3ForCausalLM"
+      ],
+      "num_hidden_layers": 36,
+      "hidden_size": 4096,
+      "intermediate_size": 12288,
+      "num_attention_heads": 32,
+      "num_key_value_heads": 8,
+      "head_dim": 128
+    },
+    "verification": "confirmed on rack65 via parent read-only inspection; config bytes not staged locally",
+    "runtime_validation": "local config.model/config.json SHA-256 plus raw and loaded HF field checks; fails closed if unavailable"
+  },
+  "performance_evidence_files_sha256": {
+    "outputs/native-large-m-phase-guard-steady-v1-root-review.json": "6b6c3eed46d3f19ee87f44db8077e5977f469d45540e85d8454c19cec7dc759a",
+    "outputs/native-large-m-phase-guard-steady-v1-timing-summary.csv": "47a584ea395c753e404ff5c71f063e29d64e9011d766b200383425f88d9c6d01",
+    "outputs/native-large-m-phase-guard-steady-v1-evidence.tar.gz": "14c0e69feec273d677511d0b89c743c34e7169b218c6d8eaf06fb358d0f1344f",
+    "outputs/native-large-m-phase-guard-steady-v1-evidence/output/native-large-m-phase-guard-steady-v1.json": "c0f3ad4cb58682c61e44f87a0a267c3d159a07136ecf78e0e5ba97345c1fe619",
+    "outputs/native-large-m-phase-guard-v1-root-review.json": "42291a734f2ca17bd3659931b60c66a09b07f940ff25cbe0c53cc0ba15c17f3c",
+    "outputs/native-large-m-phase-guard-v1-timing-summary.csv": "65088edbe8a25549966c2067453ea39d760f11b4f0e02400e04d952be9516dbe",
+    "outputs/native-large-m-phase-guard-v1-evidence.tar.gz": "812aebb94df7adef7b8933c12c0242cba3c9c4964aff65f8fb75feedc22e4a63",
+    "outputs/native-large-m-phase-guard-v1-evidence/output/native-large-m-phase-guard-ab.json": "644ffe23f06fb659fb5f2540b7999735cf8f5c13e8599bdec86ddb4c8ffae162"
+  },
+  "manifest_sha256_scope": "candidate_manifest.json intentionally excluded from candidate_files_sha256 to avoid self-reference"
+}

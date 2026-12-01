@@ -1,0 +1,11 @@
+{
+  "exit_code": 0,
+  "cleanup": true,
+  "container_id": "d35c339032cdc66a96d39fb703b711d6189a59dc727ecd79104d6572d1f42072",
+  "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+  "run_root_readonly": true,
+  "original_runner_exit": 10,
+  "gpu_devices_exposed": false,
+  "source_manifest_sha256": "7477c274d5ce356a4aa8385d808e5bf58af6447eaa52fe686c93e2d42c8727b7",
+  "output_root": "/data2/xdai/bf16-final50-resume-20261201/results/v11-checkpoint-independent-recovery-20261201"
+}

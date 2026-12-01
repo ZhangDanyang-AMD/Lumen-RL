@@ -1,0 +1,9 @@
+{
+  "kind": "summary",
+  "cid": "2a2afb700945bf144acf3a1a7f5428be107cd27ec9ff0aea1c1ab1bb3244d13d",
+  "exit_code": 0,
+  "cleanup": true,
+  "original_runner_exit": 10,
+  "run_root_readonly": true,
+  "gpu_devices_exposed": false
+}

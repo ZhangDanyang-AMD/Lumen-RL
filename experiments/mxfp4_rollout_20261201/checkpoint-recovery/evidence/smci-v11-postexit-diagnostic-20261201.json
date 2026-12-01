@@ -1,0 +1,139 @@
+{
+  "snapshot-inventory.stdout": "Traceback (most recent call last):\n  File \"/data2/xdai/bf16-final50-resume-20261201/stage/smci-final50-runner-v11-cpu-repair-v2/smci_v10_snapshot_inventory.py\", line 208, in <module>\n    raise SystemExit(main())\n  File \"/data2/xdai/bf16-final50-resume-20261201/stage/smci-final50-runner-v11-cpu-repair-v2/smci_v10_snapshot_inventory.py\", line 192, in main\n    receipt = inventory_run(\n  File \"/data2/xdai/bf16-final50-resume-20261201/stage/smci-final50-runner-v11-cpu-repair-v2/smci_v10_snapshot_inventory.py\", line 123, in inventory_run\n    if not snapshot.is_file():\n  File \"/usr/lib/python3.10/pathlib.py\", line 1322, in is_file\n    return S_ISREG(self.stat().st_mode)\n  File \"/usr/lib/python3.10/pathlib.py\", line 1097, in stat\n    return self._accessor.stat(self, follow_symlinks=follow_symlinks)\nPermissionError: [Errno 13] Permission denied: '/data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201/diag/latest/rank-00/latest_update.pt'\n",
+  "snapshot-inventory.json": null,
+  "rl2-summary.json": null,
+  "run-status.json": "{\"exit_code\":10,\"snapshot_inventory_exit\":1,\"run_id\":\"bf16-final50-smci-v11-20261201\",\"image\":\"sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f\",\"end_utc\":\"2026-12-01T06:36:21Z\",\"snapshot_inventory\":\"snapshot-inventory.json\"}\n",
+  "wrapper-exit.json": "{\"exit_code\":10,\"cleanup_checked\":true,\"numa_changed\":false}\n",
+  "end-utc.txt": "2026-12-01T06:36:21Z\n",
+  "completion_lines": [
+    "2026-12-01 06:36:11 [INFO] lumenrl.utils.checkpoint: Saved checkpoint to /data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201/ckpt/global_step_50/checkpoint_50.pt (step=50)",
+    "2026-12-01 06:36:11 [INFO] lumenrl.trainer.callbacks: Saved Ray checkpoint to /data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201/ckpt/global_step_50 (global_step=50)"
+  ],
+  "checkpoint_inventory": [
+    {
+      "path": "checkpoint_50.pt",
+      "size": 8977,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_6.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_3.pt",
+      "size": 11109,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_4.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_5.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_0.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_6.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_7.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_4.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_6.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_0.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_5.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_7.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_1.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_1.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_2.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_7.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_5.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_2.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_4.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_3.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/extra_state_world_size_8_rank_2.pt",
+      "size": 11173,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/model_world_size_8_rank_0.pt",
+      "size": 4095582267,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_1.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    },
+    {
+      "path": "actor/optim_world_size_8_rank_3.pt",
+      "size": 8191186686,
+      "mode": "0o644"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "files": {
+    "lumen/ops/quantize/ops.py": {
+      "path": "/dev/shm/xdai-rack65-20261124/shm/r2mx-opalign2-20261110/runtime/lumen/ops/quantize/ops.py",
+      "resolved_path": "/dev/shm/xdai-rack65-20261124/shm/r2mx-opalign2-20261110/runtime/lumen/ops/quantize/ops.py",
+      "sha256": "51043ff1f6e04af4afedb01aadfbb5f9c249a2d21a6baacbf968ab234e63879b"
+    },
+    "lumenrl/algorithms/dapo_sampling.py": {
+      "path": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl/algorithms/dapo_sampling.py",
+      "resolved_path": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl/algorithms/dapo_sampling.py",
+      "sha256": "3d5efb66f4a3653a2387983b2212cf7711d7abb75310e30c289261e582311a3a"
+    }
+  },
+  "utc": "2026-11-30T22:51:02.330015+00:00",
+  "gpu_accessed": false,
+  "runtime_execution_proven_by_this_read": false
+}

@@ -1,0 +1,21 @@
+{
+  "root": "/dev/shm/xdai-rack65-20261124/shm/r2mx-opalign2-20261110/runtime",
+  "files": {
+    "lumen/__init__.py": {
+      "sha256": "65773f060b2786feb411e60cfd9c73cb8b65e88452932c0ebdc9d5f252337de5"
+    },
+    "lumen/config.py": {
+      "sha256": "ade36c97e2d8c2c6b3c3704bf0b9c807441a5cb17d8488dc12c012f2a43a6317"
+    },
+    "lumen/quantize/__init__.py": {
+      "sha256": "4b079987a4a7cdc3f7e07133570d79809278c78d8e2037210f5532d175632c7a"
+    },
+    "lumen/modules/quantize.py": {
+      "sha256": "9fe77d869ac69bfe74e494445503a5efbb67a3d426ab8569931347426a81ddbc"
+    },
+    "lumen/ops/quantize/linear.py": {
+      "sha256": "fccc90508884b12a4a22cf0d9377b03a959bfd15568bc9a7b2b473b3525b2819"
+    }
+  },
+  "gpu_accessed": false
+}

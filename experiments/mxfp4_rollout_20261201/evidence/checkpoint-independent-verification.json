@@ -1,0 +1,720 @@
+{
+  "actor_shards": {
+    "rank_count": 8,
+    "ranks": [
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_0.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "a1c809fdd881aabbde62eff6ef3d2cee32aab2fb46415a59e1c8631e3dd332b1",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_0.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "13ab13731d9099df081c614244508504920d5a3f1c2f1e7cc11ebd71213fb49c",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_0.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "4b7e3fd6760c71be3cea253906bbebb5dee54daf10d7277b28d6ce5a1a4e01d8",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 0
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_1.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "adcda46bea7f004b7012af831f827599e70034bb7037dfef741f518f851b4426",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_1.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "6cc9adea514fbcc5f4f4afdcf0894458e41bca5b8c317971f0d36b99386d410f",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_1.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "e04bd4e72143ff76adae8dc9eaa9e57cdf0abed51a12aeccda5ccc07465b039c",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 1
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_2.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "f86c28411a7f0a1b2c2e4c18d4e981f9d1d5ba233edb631f2c6915637bce9040",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_2.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "953559ccaf6bf9632eb27d0eceed3f8e69b1188d1017eec2fdd1b2d3eb3d63de",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_2.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "9adcd46aa7836d5eb71eac50843f7551c0ab4ddbbeb183192f8fa2e28e78fef0",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 2
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_3.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "cc5496eaf2d1878ef0093f48ec12fe846f7a17a62953f4f54f0b3dafb33352fe",
+          "size_bytes": 11109
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_3.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "31d058e8fef4615cbd183456af5519409bde73db83c26ba22eee10f2dd9ffb12",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_3.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "5ad936e02adda8ffad150aa03fdea68a720b37c96ef03aca4b027cc0acbd67aa",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 3
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_4.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "499be55c30beeb7c94f12c14278dfe042d91372a189bd73661574e55ff397a79",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_4.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "72c72fb88d5ce0b975f38b175a93d6c1d8e41704a0c94020a80a53c4d1a76afc",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_4.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "c8753e8c77c61a1df36a10a02b25e0e2524f1879771602a257b3ebc6598d6df5",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 4
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_5.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "1b35f0eba3af52a717c05dc0fe07770b346b99ddf30b987fa95af568969a57c1",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_5.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "3f3418d05496848df2f729dd19867933dc59cbee6baae1ab1453ee7cc6c03ef9",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_5.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "84d86693db109507c2661098ed968319c5ef4ff953a122c8ba6ad5a0b78ac098",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 5
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_6.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "bf7b7063d995bc63bbde772dbceaa6f477c9c470d80c1150b17ce71fa65f1607",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_6.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "323c9aa868ec6851a85de7d1a7c9a6e00bc57fe78ade47aa01afb3d7ae3a4809",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_6.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "ac3e2452dc273d1ecb1968b5984df3f8775ad84018429b3edaef71401fc4f99b",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 6
+      },
+      {
+        "extra_state": {
+          "global_step": 50,
+          "relative_path": "extra_state_world_size_8_rank_7.pt",
+          "rng_keys": [
+            "cpu",
+            "cuda",
+            "python"
+          ],
+          "scheduler_last_epoch": 50,
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 8
+          },
+          "sha256": "1deb8ee27e37c99d672c89b5d5613f0db550fa8709f64389e73a3339f4c44090",
+          "size_bytes": 11173
+        },
+        "model": {
+          "relative_path": "model_world_size_8_rank_7.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 407
+          },
+          "sha256": "e9eff41b24dddc455f259ca6c54c7dc51f187f6ff4055c38d42d09d6c9210f43",
+          "size_bytes": 4095582267,
+          "state_entries": 399
+        },
+        "optimizer": {
+          "param_groups": 1,
+          "relative_path": "optim_world_size_8_rank_7.pt",
+          "serialization_integrity": {
+            "container": "zip",
+            "crc": "passed",
+            "member_count": 1205
+          },
+          "sha256": "9a65d34b4e4e98b2b1623273d0ab9d0ca8613e64933ca6a6840f1d8d82b06a68",
+          "size_bytes": 8191186686,
+          "state_entries": 399
+        },
+        "rank": 7
+      }
+    ],
+    "world_size": 8
+  },
+  "checkpoint": {
+    "controller_algo": "dapo",
+    "controller_format": "verl_ray_sharded",
+    "controller_metrics_count": 182,
+    "controller_state_step": 50,
+    "controller_wrapper_step": 50,
+    "global_step": 50,
+    "latest_checkpointed_iteration": 50,
+    "prompt_cursor": 4800,
+    "relative_path": "ckpt/global_step_50"
+  },
+  "file_manifest_coverage": {
+    "checkpoint_files_hashed": 26,
+    "diagnostic_checkpoint_files_matched": 25,
+    "includes_all_actor_shards": true,
+    "includes_controller_metadata": true,
+    "includes_latest_iteration_marker": true
+  },
+  "files": [
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_0.pt",
+      "sha256": "a1c809fdd881aabbde62eff6ef3d2cee32aab2fb46415a59e1c8631e3dd332b1",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_1.pt",
+      "sha256": "adcda46bea7f004b7012af831f827599e70034bb7037dfef741f518f851b4426",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_2.pt",
+      "sha256": "f86c28411a7f0a1b2c2e4c18d4e981f9d1d5ba233edb631f2c6915637bce9040",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_3.pt",
+      "sha256": "cc5496eaf2d1878ef0093f48ec12fe846f7a17a62953f4f54f0b3dafb33352fe",
+      "size_bytes": 11109
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_4.pt",
+      "sha256": "499be55c30beeb7c94f12c14278dfe042d91372a189bd73661574e55ff397a79",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_5.pt",
+      "sha256": "1b35f0eba3af52a717c05dc0fe07770b346b99ddf30b987fa95af568969a57c1",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_6.pt",
+      "sha256": "bf7b7063d995bc63bbde772dbceaa6f477c9c470d80c1150b17ce71fa65f1607",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/extra_state_world_size_8_rank_7.pt",
+      "sha256": "1deb8ee27e37c99d672c89b5d5613f0db550fa8709f64389e73a3339f4c44090",
+      "size_bytes": 11173
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_0.pt",
+      "sha256": "13ab13731d9099df081c614244508504920d5a3f1c2f1e7cc11ebd71213fb49c",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_1.pt",
+      "sha256": "6cc9adea514fbcc5f4f4afdcf0894458e41bca5b8c317971f0d36b99386d410f",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_2.pt",
+      "sha256": "953559ccaf6bf9632eb27d0eceed3f8e69b1188d1017eec2fdd1b2d3eb3d63de",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_3.pt",
+      "sha256": "31d058e8fef4615cbd183456af5519409bde73db83c26ba22eee10f2dd9ffb12",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_4.pt",
+      "sha256": "72c72fb88d5ce0b975f38b175a93d6c1d8e41704a0c94020a80a53c4d1a76afc",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_5.pt",
+      "sha256": "3f3418d05496848df2f729dd19867933dc59cbee6baae1ab1453ee7cc6c03ef9",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_6.pt",
+      "sha256": "323c9aa868ec6851a85de7d1a7c9a6e00bc57fe78ade47aa01afb3d7ae3a4809",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/model_world_size_8_rank_7.pt",
+      "sha256": "e9eff41b24dddc455f259ca6c54c7dc51f187f6ff4055c38d42d09d6c9210f43",
+      "size_bytes": 4095582267
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_0.pt",
+      "sha256": "4b7e3fd6760c71be3cea253906bbebb5dee54daf10d7277b28d6ce5a1a4e01d8",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_1.pt",
+      "sha256": "e04bd4e72143ff76adae8dc9eaa9e57cdf0abed51a12aeccda5ccc07465b039c",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_2.pt",
+      "sha256": "9adcd46aa7836d5eb71eac50843f7551c0ab4ddbbeb183192f8fa2e28e78fef0",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_3.pt",
+      "sha256": "5ad936e02adda8ffad150aa03fdea68a720b37c96ef03aca4b027cc0acbd67aa",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_4.pt",
+      "sha256": "c8753e8c77c61a1df36a10a02b25e0e2524f1879771602a257b3ebc6598d6df5",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_5.pt",
+      "sha256": "84d86693db109507c2661098ed968319c5ef4ff953a122c8ba6ad5a0b78ac098",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_6.pt",
+      "sha256": "ac3e2452dc273d1ecb1968b5984df3f8775ad84018429b3edaef71401fc4f99b",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/actor/optim_world_size_8_rank_7.pt",
+      "sha256": "9a65d34b4e4e98b2b1623273d0ab9d0ca8613e64933ca6a6840f1d8d82b06a68",
+      "size_bytes": 8191186686
+    },
+    {
+      "relative_path": "ckpt/global_step_50/checkpoint_50.pt",
+      "sha256": "5912ecf4df62aa0f0f1e2b0e458f75392a8e5c8c56aa68119423357403f95a90",
+      "size_bytes": 8977
+    },
+    {
+      "relative_path": "ckpt/latest_checkpointed_iteration.txt",
+      "sha256": "1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb",
+      "size_bytes": 2
+    }
+  ],
+  "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+  "kl_qualification": {
+    "all_steps_kl_within_limit": false,
+    "checkpoint_content_result_independent_of_kl": true,
+    "limit": 0.001,
+    "qualified": false,
+    "reason": "The rebuilt short-run summary reports at least one measured step outside its 0.001 threshold; it is retained as evidence and is not a checkpoint-content rejection criterion."
+  },
+  "reconstructed_postexit_evidence": {
+    "evidence_sha256": {
+      "inventory-inspect.json": "3a97ccefd3304af166f3e26e034283168d910d88cea1ea27e08c913a358a1db5",
+      "inventory-receipt.json": "6be5223e131233e9be164d1b38cfbccb910715603fd34730f9282ea1274e081a",
+      "inventory.log": "9fa2e4dddc842b43937c30143fab084c11602c25fe0822a91bbb278595ba71f2",
+      "recovery-host-receipt.json": "c18e3c7b983fd2a4394972c8065c1c10dfc4194252911d99e603c8a33733cc83",
+      "rl2-summary.rebuilt.json": "99972481115a027e865ef13e45361e1e694bacc164502f7c223cfd4477c2b02a",
+      "summary-inspect.json": "6e2baa874bc2c73cce6337af81a406f43b450824003725a3cfd1d1bb0768d499",
+      "summary-receipt.json": "ba44eaf71db4349767bdd6ab9fd12727e408bbf6ccb979522e029fe5be422673"
+    },
+    "inventory": {
+      "container": {
+        "container_id": "b66dbf8797d32059d453263c5e625af77d778f7b1b127ed59497aa1277e5ae2c",
+        "device_mappings": 0,
+        "gpu_device_requests": 0,
+        "gpu_visibility": {
+          "CUDA_VISIBLE_DEVICES": "-1",
+          "HIP_VISIBLE_DEVICES": "-1",
+          "ROCR_VISIBLE_DEVICES": "-1"
+        },
+        "host_receipt_exit_code": 0,
+        "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+        "inspect_state_at_capture": "created",
+        "network": "none",
+        "output_mount_writable": true,
+        "source_and_run_mounts_read_only": true
+      },
+      "errors": [],
+      "host_receipt": {
+        "cid": "b66dbf8797d32059d453263c5e625af77d778f7b1b127ed59497aa1277e5ae2c",
+        "cleanup": true,
+        "exit_code": 0,
+        "gpu_devices_exposed": false,
+        "kind": "inventory",
+        "original_runner_exit": 10,
+        "run_root_readonly": true
+      },
+      "latest_sequence_by_rank": [
+        50,
+        50,
+        50,
+        50,
+        50,
+        50,
+        50,
+        50
+      ],
+      "rank_snapshot_count": 8,
+      "rank_snapshot_hashes": [
+        "7ff18d52d033e217d5728a0f896291684052bf41458821bd5dda7c12abdbdb9e",
+        "45baa35188e4ca04381d0f5fd923b00a0d95ecb3cf601591af9ac3e897b9e65e",
+        "4ba38fbd921a972b848373c3be9c7d5c7f0e6d503adb4996ab35c7f800d928c7",
+        "98d6705a6d6dca21eac31c517cba31929f2ec1ca0d881a014d93afb343bd9de5",
+        "eaf5996b85540512fbd76c7931fc761ec2011be6b19c5ac575024a76347dbefd",
+        "6a919964eb28030b2cd6eaab3f18545987356852e365bdf2a570d07f05089e24",
+        "0835018ce65b044e938351d174d81c4b2bd71b9ac6a8fd8324467f43b5ec4d8e",
+        "bffa3040e10d90f33ce2d2b040ce7cd7449f45c20ac3fba98fb7b655f9d2cef5"
+      ],
+      "root_inventory_json_downloaded": false,
+      "root_inventory_json_read_in_recovery_container": true,
+      "root_inventory_json_sha256": "34d4013fcf3c40c3a6d667668d6224ae173ff5acc8dedd4330e382abd201281c",
+      "status": "pass",
+      "stdout_sha256": "9fa2e4dddc842b43937c30143fab084c11602c25fe0822a91bbb278595ba71f2"
+    },
+    "original_runner_exit_code": 10,
+    "source_pins": {
+      "rl2_summarize.py": "bb8123722fa4766b235ca96bc0c7ed50ab2515a753eaba2550fc65a79b733ef2",
+      "smci_v10_snapshot_inventory.py": "301914418154c2303aaa25d491a5d32a228d87531e9de6fa5a8bced656dadf4b"
+    },
+    "status": "reconstructed_postexit_evidence",
+    "summary": {
+      "aligned_graph_errors": 0,
+      "all_steps_kl_within_limit": false,
+      "container": {
+        "container_id": "2a2afb700945bf144acf3a1a7f5428be107cd27ec9ff0aea1c1ab1bb3244d13d",
+        "device_mappings": 0,
+        "gpu_device_requests": 0,
+        "gpu_visibility": {
+          "CUDA_VISIBLE_DEVICES": "-1",
+          "HIP_VISIBLE_DEVICES": "-1",
+          "ROCR_VISIBLE_DEVICES": "-1"
+        },
+        "host_receipt_exit_code": 0,
+        "image": "sha256:03f01e2ac1e94913e448025fa866f4925e34002a269878779e434bc793215e7f",
+        "inspect_state_at_capture": "created",
+        "network": "none",
+        "output_mount_writable": true,
+        "source_and_run_mounts_read_only": true
+      },
+      "host_receipt": {
+        "cid": "2a2afb700945bf144acf3a1a7f5428be107cd27ec9ff0aea1c1ab1bb3244d13d",
+        "cleanup": true,
+        "exit_code": 0,
+        "gpu_devices_exposed": false,
+        "kind": "summary",
+        "original_runner_exit": 10,
+        "run_root_readonly": true
+      },
+      "kl_abs_limit": 0.001,
+      "kl_qualification": false,
+      "kl_qualification_reason": "The rebuilt short-run summary reports at least one measured step outside its 0.001 threshold; it is retained as evidence and is not a checkpoint-content rejection criterion.",
+      "rebuilt_summary_sha256": "99972481115a027e865ef13e45361e1e694bacc164502f7c223cfd4477c2b02a",
+      "requested_steps": 50,
+      "status": "RL_SHORT_RUN_VALID",
+      "step_count": 50,
+      "tracebacks": 0,
+      "validation_steps": [
+        10,
+        20,
+        30,
+        40,
+        50
+      ]
+    },
+    "training_contract": {
+      "actor_env_receipt": {
+        "path": "/data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201/actor-env-receipt.json",
+        "rollout_actor_count": 8,
+        "rollout_actor_ranks": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "sha256": "b2aaff0997e5612391388410283cf9ebafbfb39126899534df0420ab52e8026b",
+        "training_actor_count": 8,
+        "training_actor_ranks": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "cpu_preflight_sha256": "7ee7c2530e96429e7b7c67a8e78322f2bb5b543ca12ecbe2cc034704bd6c746c",
+      "kfd_smoke_sha256": "b66735481d206ffb14202193d1f87291ec9025ee460caa0aa7ca8f64afed67e0",
+      "launch_env_sha256": "bc3167afe6abb9a58c4c6fe6124235c8f94ca3b3086a1125c749f937f91747e1",
+      "launch_identity_sha256": "b1b61604f961cfce7ffc98226d0512c9a56e18fdc8626e91f53690be70bab481",
+      "original_inventory_error_log_sha256": "f57e1a9585cc098e5d2dd71d6bce73cfaad2a8f5b3443e187291ce9b9dba8e32",
+      "original_pending_marker_expected_absent": true,
+      "preflight_sha256": "28a1050acdbe0e8b355fab6a90f4931b241898e729ee84dfe923884aafff34b0",
+      "rebuilt_summary_status": "RL_SHORT_RUN_VALID",
+      "rebuilt_summary_step_count": 50,
+      "resource_receipt_sha256": "fee536ba237ed5f389894f533843e9c58ccf97d5e6db02d9499c0d1ea5c3ab4e",
+      "staged_source_manifest_sha256": "4b92cadac0dffc8290f1cc918fcfe8f8d657d2f7e00b7631a7351829e633c022",
+      "train_container_id": "831ed86cae5ce2a2dd6ee3fdd2ec423a39357882d272821b344f3bb3ffffc323",
+      "train_log_sha256": "3943ed3d103b0c0cce89c5af56c4731e4442eacdb091107bddc510c8e33f0617"
+    }
+  },
+  "recovery_basis": {
+    "checkpoint_deserialization": "CPU only; GPU device nodes absent; no process group or CUDA initialized",
+    "diagnostic_sha256": "f36baabe32481748c86a5f2091aa8ba00da29a30606453aecba123d1aef3a0db",
+    "post_exit_idle_gates_passed": [
+      "gpu-idle-after-exit.json",
+      "gpu-idle-after-kfd.json",
+      "gpu-idle-after-training-settled.json",
+      "gpu-idle-before-training.json",
+      "gpu-idle-before.json"
+    ],
+    "post_exit_observation_sha256": "a4b3b42d43ae9b3f185121e1b4d5365ed5ac0ce64dc26b777e202b5e536022a8",
+    "reason": "snapshot_inventory_rank00_permission_denied",
+    "run_status_sha256": "14a000f8d0ef2f36d4e2111c1af640b51aad0256f04a6fb48e0c032a9f3c8fd8",
+    "source_run_modified": false,
+    "wrapper_exit_sha256": "c79e017df392cbcaa018bac0edf916e898445573673e6b593c9a44f0d8903e66"
+  },
+  "run_id": "bf16-final50-smci-v11-20261201",
+  "run_root": "/data2/xdai/bf16-final50-resume-20261201/results/run-bf16-final50-smci-v11-20261201",
+  "schema_version": 1,
+  "state_coverage": {
+    "lr_scheduler": true,
+    "model": true,
+    "model_deserialization": "pinned-image CPU torch.load(map_location='cpu') checked controller and all model/optimizer/extra shards",
+    "optimizer": true,
+    "rng": true,
+    "rng_ranks_detected": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "rng_streams": [
+      "cpu",
+      "cuda",
+      "python"
+    ]
+  },
+  "status": "checkpoint_independently_verified",
+  "training_outcome": {
+    "checkpoint_save_markers_observed": true,
+    "execution_interpretation": "The runner ended with exit code 10 after snapshot inventory failed on the pinned rank-00 permission error. This report verifies checkpoint contents independently and does not change or supersede that runner status.",
+    "reconstructed_inventory_status": "pass",
+    "reconstructed_summary_status": "RL_SHORT_RUN_VALID",
+    "runner_final_exit_code": 10,
+    "runner_final_exit_code_0_observed": false,
+    "snapshot_inventory_exit": 1,
+    "step50_actor_updates_observed": true,
+    "training_contract_receipts_passed": true
+  },
+  "verified_at_utc": "2026-12-01T07:32:53.557348+00:00"
+}

@@ -1,0 +1,7 @@
+{
+  "path": "/app/aiter-test/aiter/ops/triton/_gluon_kernels/gfx950/quant/quant.py",
+  "sha256": "61e466113ae05cb32697a625be3b1997f4593b702683a93fe434287b631e28ed",
+  "image": "sha256:7e88217bda74072f418157e6f637726030df36537a81209c26b6691971a0b888",
+  "gpu_device_flags_requested": false,
+  "imports_of_torch_or_aiter": false
+}

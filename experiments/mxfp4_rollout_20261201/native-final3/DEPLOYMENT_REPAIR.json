@@ -1,0 +1,38 @@
+{
+  "repair": "mount complete atom_patch directory over existing RO directory target",
+  "model_overlay_bytes_changed": false,
+  "original_source_modified": false,
+  "source_root": "/dev/shm/xdai-rack65-20261124/atom-main-migration-20261118/code/Lumen-RL-final/lumenrl/engine/inference/atom_patch",
+  "source_files": {
+    "__init__.py": "eba1b68f75279589de3556b2ae12160375b9353c3b2cecf2ac8417431232fa4e",
+    "aiter_main_compat.py": "fd781b0fdff1ac71dde2f939f8fc92019f40b13b4908778997c3caab5fcd9f77",
+    "aligned_graph.py": "872d49ce1f148b5617d9183eb93427bd91129039e807418147593d786cfbe8b3",
+    "aligned_kv_pack.py": "bd185a6ed1a18a1f638f88dbd9217af79ab069e9ca9ab2a964350d4118238b5d",
+    "aligned_paged_attention.py": "f85bed8a3222699197ce8283132d4b9fcf76c935c4476f00f7b88bcf4d059d21",
+    "alignment_main.py": "0109d9cb92e7a95a30ef25b3f4a7d8e4edbc61a84b4b436087eeb53912972610",
+    "decode_profile.py": "2ede41b249f0435925e69f8ad54331baaee3c32a8aee70f4d4570d0623125122",
+    "install.py": "3ad0cf1f1c314ec13694d14a411e4c1bcf596507bde1452b9a7082d8c13d873d",
+    "lifecycle_main.py": "db9af4b3b46b3fd59ca711b5d1a6449ec656c1c81dd98d754a6645461214f313",
+    "preflight.py": "ab0cbea0b618024d9ad49b6a9fb420ab9a4fc50e9116a99c439f1162a8307fc1",
+    "quant_main.py": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81",
+    "refit_main.py": "678abbffc5cf69f9d58b940b107823d844c05170db050f6a08a31bba932f6831"
+  },
+  "original_runner_sha256": "71f539e51c14fa001b565de0a6d461656414de61768d71171647259cab344a9d",
+  "repaired_runner_sha256": "6e4225fbee8fe984944f53528032b346016b1c4b4f5c2df426fafc6065ca79d1",
+  "merged_files": {
+    "__init__.py": "eba1b68f75279589de3556b2ae12160375b9353c3b2cecf2ac8417431232fa4e",
+    "aiter_main_compat.py": "fd781b0fdff1ac71dde2f939f8fc92019f40b13b4908778997c3caab5fcd9f77",
+    "aligned_graph.py": "872d49ce1f148b5617d9183eb93427bd91129039e807418147593d786cfbe8b3",
+    "aligned_kv_pack.py": "bd185a6ed1a18a1f638f88dbd9217af79ab069e9ca9ab2a964350d4118238b5d",
+    "aligned_paged_attention.py": "f85bed8a3222699197ce8283132d4b9fcf76c935c4476f00f7b88bcf4d059d21",
+    "alignment_main.py": "0109d9cb92e7a95a30ef25b3f4a7d8e4edbc61a84b4b436087eeb53912972610",
+    "decode_profile.py": "2ede41b249f0435925e69f8ad54331baaee3c32a8aee70f4d4570d0623125122",
+    "install.py": "3ad0cf1f1c314ec13694d14a411e4c1bcf596507bde1452b9a7082d8c13d873d",
+    "lifecycle_main.py": "db9af4b3b46b3fd59ca711b5d1a6449ec656c1c81dd98d754a6645461214f313",
+    "native_aiter_import_compat.py": "d0219eebf820bed452e97d100cc876446d061044ec28a371cd2a9da93b9053e4",
+    "native_mxfp4_preflight.py": "584a65facfa9298e2d32d50b8b11305e6e57a5ceaed8c0b572d1fcaf0374b490",
+    "preflight.py": "ab0cbea0b618024d9ad49b6a9fb420ab9a4fc50e9116a99c439f1162a8307fc1",
+    "quant_main.py": "6eb969784d4c2afdffb0aa7e0e45b7a61e92378e659972552b584e7707beda81",
+    "refit_main.py": "7885cb7cbb190b7078768b45e44a3cc3ebbe2a4f06597dbfd81474e580017422"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "inventory",
+  "cid": "b66dbf8797d32059d453263c5e625af77d778f7b1b127ed59497aa1277e5ae2c",
+  "exit_code": 0,
+  "cleanup": true,
+  "original_runner_exit": 10,
+  "run_root_readonly": true,
+  "gpu_devices_exposed": false
+}
