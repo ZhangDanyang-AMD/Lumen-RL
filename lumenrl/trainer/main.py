@@ -65,6 +65,7 @@ def main() -> None:
         CheckpointCallback,
         EvalCallback,
         WandbCallback,
+        SwanlabCallback,
     )
 
     config = LumenRLConfig.from_cli()
@@ -120,6 +121,14 @@ def main() -> None:
             project=config.logger.wandb.project,
             name=config.logger.wandb.name or None,
             entity=config.logger.wandb.entity or None,
+        ))
+
+    if config.logger.swanlab_enabled:
+        cbs.append(SwanlabCallback(
+            project=config.logger.swanlab.project,
+            workspace=config.logger.swanlab.workspace or None,
+            name=config.logger.swanlab.name or None,
+            mode=config.logger.swanlab.mode or None,
         ))
 
     trainer.callbacks = cbs

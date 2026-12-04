@@ -1,0 +1,119 @@
+# Run directly through lumenrl.trainer.main, in an isolated two-GPU container.
+# Required env: ATOM_USE_FP4_NON_SHUFFLE_TRITON_GEMM=1, AITER_LOG_LEVEL=WARNING.
+# No run_dapo.sh process cleanup is used on a shared host.
+cluster:
+  num_nodes: 1
+  gpus_per_node: 2
+controller:
+  ray:
+    enabled: true
+    fuse_actor_ref: false
+    actor:
+      num_workers: 2
+      dispatch_mode: dp_compute_proto
+policy:
+  model_name: "${oc.env:MODEL_PATH}"
+  training_backend: fsdp2
+  generation_backend: atom
+  max_total_sequence_length: 768
+  max_response_length: 512
+  train_global_batch_size: 4
+  gen_batch_size: 4
+  train_micro_batch_size: 1
+  max_token_len_per_gpu: 768
+  learning_rate: 1.0e-6
+  lr_warmup_steps: 0
+  weight_decay: 0.1
+  max_grad_norm: 1.0
+  lr_decay_style: constant
+  training:
+    optimizer_dtype: bf16
+    fsdp_cfg:
+      param_offload: false
+      optimizer_offload: false
+      reshard_after_forward: true
+  generation:
+    atom_cfg:
+      transport: ray_http
+      tensor_parallel_size: 1
+      kv_cache_dtype: bf16
+      gpu_memory_utilization: 0.10
+      enable_prefix_caching: false
+      online_quant_config:
+        global_quant_config: mxfp4_2d
+        exclude_layer: [lm_head]
+      engine_kwargs:
+        enforce_eager: true
+        compilation_config:
+          level: 0
+    vllm_cfg:
+      transport: ray_http
+      ray_http_start_server: false
+      tensor_parallel_size: 1
+      gpu_memory_utilization: 0.10
+      max_model_len: 768
+      dtype: bfloat16
+      enforce_eager: true
+      max_num_batched_tokens: 1536
+      max_num_seqs: 8
+      calculate_log_probs: true
+      enable_sleep_mode: false
+      update_weights_bucket_megabytes: 128
+      temperature: 1.0
+      top_p: 1.0
+      top_k: -1
+algorithm:
+  name: dapo
+  adv_estimator: grpo
+  use_kl_in_reward: false
+  loss_agg_mode: token-mean
+  dapo:
+    num_generations: 4
+    kl_coeff: 0.0
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28
+    clip_ratio_c: 10.0
+    dynamic_sampling: true
+    token_level_pg: true
+    overlong_reward_shaping: true
+    max_resp_len: 512
+    filter_groups:
+      enable: true
+      metric: acc
+      max_num_gen_batches: 10
+    overlong_buffer:
+      enable: true
+      len: 128
+      penalty_factor: 1.0
+      log: false
+quantization:
+  rollout:
+    precision: mxfp4
+  training:
+    mxfp4: true
+    fp8: null
+    lumen_norm: false
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    rollout_is_batch_normalize: false
+reward:
+  type: function
+  function: lumenrl.rewards.math_reward.dapo_math_reward
+  dataset: "${oc.env:TRAIN_FILE}"
+  shuffle: true
+  shuffle_seed: 10086
+val_dataset: ""
+val_steps: 0
+eval:
+  enabled: false
+checkpointing:
+  checkpoint_dir: "${oc.env:CHECKPOINT_DIR}"
+  save_steps: 2
+  save_total_limit: 2
+  resume: false
+logger:
+  wandb_enabled: false
+  log_interval: 1
+num_training_steps: 3
+seed: 10086

@@ -174,6 +174,13 @@ class CheckpointCallback(Callback):
             "algo": trainer.config.algorithm.name,
             "format": "verl_ray_sharded",
         }
+        if hasattr(trainer, "_prompt_cursor"):
+            # Dynamic sampling can consume several generation rounds per step;
+            # save the actual cursor rather than reconstructing it from steps.
+            meta["controller_state"] = {
+                "version": 1,
+                "prompt_cursor": trainer._prompt_cursor,
+            }
         self._manager.save(meta, step_dir / f"checkpoint_{global_step}.pt", global_step)
         (ckpt_root / "latest_checkpointed_iteration.txt").write_text(str(global_step), encoding="utf-8")
         logger.info("Saved Ray checkpoint to %s (global_step=%d)", step_dir, global_step)
@@ -345,11 +352,8 @@ class WandbCallback(Callback):
         ),
     }
 
-    def on_step_end(self, trainer: "RLTrainer", step: int, metrics: dict[str, float]) -> None:
-        if not self._enabled or self._wandb is None:
-            return
-        if trainer._rank != 0:
-            return
+    def _build_payload(self, metrics: dict[str, float], step: int) -> dict:
+        """Map trainer metrics onto the dashboard schema both loggers share."""
         # Log verl-compatible names at the root so the AMD-BF16-VERL workspace
         # panels can be recreated verbatim. Keep the historical train/* aliases
         # for existing LumenRL dashboards.
@@ -368,6 +372,16 @@ class WandbCallback(Callback):
         for src, dst in self._CORE_MAP.items():
             if src in metrics and dst not in payload:
                 payload[dst] = metrics[src]
+        # 1-based step to align the x-axis with verl (global_steps).
+        payload["train/global_step"] = step + 1
+        return payload
+
+    def on_step_end(self, trainer: "RLTrainer", step: int, metrics: dict[str, float]) -> None:
+        if not self._enabled or self._wandb is None:
+            return
+        if trainer._rank != 0:
+            return
+        payload = self._build_payload(metrics, step)
 
         val_generations = getattr(trainer, "_last_val_generations", None)
         if val_generations and any(k.startswith("val-") for k in metrics):
@@ -383,11 +397,63 @@ class WandbCallback(Callback):
                     for row in val_generations
                 ],
             )
-        # 1-based step to align the wandb x-axis with verl (global_steps).
-        wstep = step + 1
-        payload["train/global_step"] = wstep
-        self._wandb.log(payload, step=wstep, commit=True)
+        self._wandb.log(payload, step=step + 1, commit=True)
 
     def on_train_end(self, trainer: "RLTrainer") -> None:
         if self._enabled and self._wandb is not None:
             self._wandb.finish()
+
+
+class SwanlabCallback(WandbCallback):
+    """SwanLab logger with the same metric payload as the W&B callback."""
+
+    def __init__(
+        self,
+        project: str,
+        workspace: str | None = None,
+        name: str = "",
+        mode: str | None = None,
+    ) -> None:
+        self.project = project
+        self.workspace = workspace
+        self.name = name
+        self.mode = mode
+        self._swan: Any = None
+        self._enabled = False
+
+    def on_train_begin(self, trainer: "RLTrainer") -> None:
+        try:
+            import swanlab
+        except ImportError:
+            logger.warning("swanlab not installed; SwanlabCallback disabled.")
+            return
+        self._swan = swanlab
+        run_name = self.name or f"lumenrl-{trainer.config.algorithm.name}"
+        kwargs: dict[str, Any] = {
+            "project": self.project,
+            "name": run_name,
+            "config": {
+                "algorithm": trainer.config.algorithm.name,
+                "num_training_steps": int(trainer.config.num_training_steps),
+            },
+        }
+        if self.workspace:
+            kwargs["workspace"] = self.workspace
+        if self.mode:
+            kwargs["mode"] = self.mode
+        swanlab.init(**kwargs)
+        self._enabled = True
+        logger.info(
+            "SwanLab run started: project=%s workspace=%s", self.project, self.workspace
+        )
+
+    def on_step_end(self, trainer: "RLTrainer", step: int, metrics: dict[str, float]) -> None:
+        if not self._enabled or self._swan is None:
+            return
+        if trainer._rank != 0:
+            return
+        self._swan.log(self._build_payload(metrics, step), step=step + 1)
+
+    def on_train_end(self, trainer: "RLTrainer") -> None:
+        if self._enabled and self._swan is not None:
+            self._swan.finish()
