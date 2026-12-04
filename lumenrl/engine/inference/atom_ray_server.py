@@ -642,8 +642,14 @@ class ATOMRayServer:
                             relayout_fused_experts(dst, bucket_meta, renames)
                             torch.cuda.synchronize(gpu_idx)
 
+                # timeout raised from 300s → 1800s: mxfp4 online requantization
+                # triggers Triton JIT compilation on first weight update (~5-10 min
+                # for 252 projections). FP8 requant is torch-only and fast (< 1s).
                 responses = self.engine.core_mgr.broadcast_utility_command_sync(
                     "update_weights_ipc",
+                    timeout=float(
+                        os.environ.get("LUMENRL_IPC_WEIGHT_UPDATE_TIMEOUT", "1800")
+                    ),
                     ipc_handle=None,
                     ipc_handles=per_gpu_ipc_handles,
                     bucket_meta=rename_bucket_meta(bucket_meta, renames),
@@ -727,6 +733,9 @@ class ATOMRayServer:
                     )
                 responses = self.engine.core_mgr.broadcast_utility_command_sync(
                     "update_weights_shm",
+                    timeout=float(
+                        os.environ.get("LUMENRL_IPC_WEIGHT_UPDATE_TIMEOUT", "1800")
+                    ),
                     shm_name=shm.name,
                     bucket_meta=bucket_meta,
                     is_last=bool(metadata["is_last"]),
