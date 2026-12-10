@@ -48,8 +48,6 @@ class MXFP4ModelRunner(RLHFModelRunner):
             mod._mxfp4_resq = cfg.resq == "act"
             mod.forward = MethodType(_forward, mod)
             self._mxfp4_linears.append(mod)
-        # Build the per-device decode LUT now: a host->device copy is illegal during graph capture.
-        mxfp4.dequantize(self._mxfp4_linears[0]._mxfp4_w[:1], self._mxfp4_linears[0]._mxfp4_s[:1])
         logger.info("%s: MXFP4 rollout on %d linears (resq=%s, %d layers)", self.label, len(self._mxfp4_linears), cfg.resq, num_layers)
         return model
 

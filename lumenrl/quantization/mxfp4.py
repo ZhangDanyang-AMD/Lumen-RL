@@ -61,22 +61,27 @@ def gemm(
     return gemm_afp4wfp4(a, w, a_scale, w_scale, out_dtype, y)[:m]
 
 
-def _linear_q(x2, xp, xs, w, w_scale, resq: bool) -> torch.Tensor:
+def _operands(x2: torch.Tensor, resq: bool) -> tuple[torch.Tensor, torch.Tensor]:
     if not resq:
-        return gemm(xp, xs, w, w_scale, x2.dtype)
-    # Stacking the residual under the activation reads W once, which is what
-    # the memory-bound decode path pays for.
-    m = x2.shape[0]
-    dp, ds = quantize(x2 - dequantize(xp, xs))
-    y = gemm(torch.cat((xp, dp)), torch.cat((xs, ds)), w, w_scale)
-    return (y[:m].float() + y[m:].float()).to(x2.dtype)
+        return quantize(x2)
+    from lumenrl.quantization.mxfp4_kernels import resq_quantize
+
+    return resq_quantize(x2)
+
+
+def _gemm_operands(p, s, w, w_scale, m: int, dtype: torch.dtype) -> torch.Tensor:
+    y = gemm(p, s, w, w_scale)
+    if p.shape[0] == m:
+        return y.to(dtype)
+    # ResQ stacks the residual under the activation so one GEMM reads W once.
+    return (y[:m].float() + y[m:].float()).to(dtype)
 
 
 def linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor, resq: bool) -> torch.Tensor:
     """``Q(x) @ W`` and, with ``resq``, ``+ Q(x - dQ(Q(x))) @ W``."""
     x2 = x.reshape(-1, x.shape[-1])
-    xp, xs = quantize(x2)
-    return _linear_q(x2, xp, xs, w, w_scale, resq).view(*x.shape[:-1], w.shape[0])
+    p, s = _operands(x2, resq)
+    return _gemm_operands(p, s, w, w_scale, x2.shape[0], x2.dtype).view(*x.shape[:-1], w.shape[0])
 
 
 def _h16_sign(device: torch.device) -> torch.Tensor:
@@ -105,11 +110,12 @@ class MXFP4Linear(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, resq: bool) -> torch.Tensor:
         x2 = x.reshape(-1, x.shape[-1]).to(torch.bfloat16)
+        m = x2.shape[0]
         wp, ws = quantize(weight.to(torch.bfloat16))
-        xp, xs = quantize(x2)
-        ctx.save_for_backward(xp, xs.contiguous(), weight)
+        p, s = _operands(x2, resq)
+        ctx.save_for_backward(p[:m], s[:m].contiguous(), weight)
         ctx.x_shape, ctx.x_dtype = x.shape, x.dtype
-        return _linear_q(x2, xp, xs, wp, ws, resq).view(*x.shape[:-1], weight.shape[0])
+        return _gemm_operands(p, s, wp, ws, m, x2.dtype).view(*x.shape[:-1], weight.shape[0])
 
     @staticmethod
     def backward(ctx, dy: torch.Tensor):

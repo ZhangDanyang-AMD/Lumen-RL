@@ -69,6 +69,22 @@ def test_resq_single_gemm_matches_two_passes() -> None:
 
 
 @gpu
+@pytest.mark.parametrize("m,k", [(1, 4096), (77, 1024), (300, 12288)])
+def test_resq_kernel_matches_unfused(m: int, k: int) -> None:
+    from lumenrl.quantization import mxfp4
+    from lumenrl.quantization.mxfp4_kernels import resq_quantize
+
+    torch.manual_seed(0)
+    x = torch.randn(m, k + 64, device="cuda", dtype=torch.bfloat16)[:, :k] * 3
+    x[:, ::97] *= 50
+    xp, xs = mxfp4.quantize(x)
+    dp, ds = mxfp4.quantize(x - mxfp4.dequantize(xp, xs))
+    p, s = resq_quantize(x)
+    assert torch.equal(p, torch.cat((xp, dp)))
+    assert torch.equal(s, torch.cat((xs, ds))[:, : k // 32])
+
+
+@gpu
 def test_linear_function_gradients_track_bf16() -> None:
     from lumenrl.quantization.mxfp4 import MXFP4Linear
 
