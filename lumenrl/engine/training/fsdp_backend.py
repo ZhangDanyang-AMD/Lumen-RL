@@ -519,8 +519,18 @@ class FSDP2Backend:
 
     @staticmethod
     def apply_lumen_optimizations(model: nn.Module, quant_config: dict[str, Any] | None) -> nn.Module:
-        """Apply Lumen FP8/norm optimizations before FSDP2 wrapping."""
-        return _apply_lumen_fp8(model, quant_config or {})
+        """Apply Lumen FP8/norm optimizations and MXFP4 linears before FSDP2 wrapping."""
+        quant_config = quant_config or {}
+        spec = quant_config.get("mxfp4_spec")
+        if spec and quant_config.get("fp8"):
+            raise ValueError("quantization.training: fp8 and mxfp4 are mutually exclusive")
+        model = _apply_lumen_fp8(model, quant_config)
+        if spec:
+            from lumenrl.quantization.mxfp4_config import MXFP4Config
+            from lumenrl.quantization.mxfp4_training import apply_mxfp4_training
+
+            model = apply_mxfp4_training(model, MXFP4Config.from_json(spec))
+        return model
 
     @staticmethod
     def apply_fsdp2(model: nn.Module, fsdp_config: dict[str, Any] | None) -> nn.Module:

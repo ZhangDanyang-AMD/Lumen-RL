@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 统一 DAPO 启动：MODE=bf16|fp8|atomfp8|atombf16, TRAIN_FP8=0|1, STEPS=N。路径取容器内 $RL_ROOT/$DATA_ROOT。
+# 统一 DAPO 启动：MODE=bf16|fp8|atomfp8|atombf16|atommxfp4, TRAIN_FP8=0|1, STEPS=N。路径取容器内 $RL_ROOT/$DATA_ROOT。
 set -uo pipefail
 : "${RL_ROOT:?}"; : "${DATA_ROOT:?}"
 MODE="${MODE:-bf16}"; TRAIN_FP8="${TRAIN_FP8:-0}"; STEPS="${STEPS:-1000}"
@@ -77,11 +77,19 @@ done
 
 EXTRA_ARGS=()
 if [ "$MODE" = "atomfp8" ] || [ "$MODE" = "atom_fp8" ] || \
-   [ "$MODE" = "atombf16" ] || [ "$MODE" = "atom_bf16" ]; then
+   [ "$MODE" = "atombf16" ] || [ "$MODE" = "atom_bf16" ] || \
+   [ "$MODE" = "atommxfp4" ] || [ "$MODE" = "atom_mxfp4" ]; then
   ATOM_BF16=0
+  ATOM_MXFP4=0
   if [ "$MODE" = "atombf16" ] || [ "$MODE" = "atom_bf16" ]; then
     ATOM_BF16=1
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_bf16_longrun.yaml
+  elif [ "$MODE" = "atommxfp4" ] || [ "$MODE" = "atom_mxfp4" ]; then
+    # MXFP4 numerics live in LumenRL (quantization.rollout/training); no Lumen
+    # patches, and the config carries its own CUDA-graph/no-sleep settings.
+    ATOM_BF16=1
+    ATOM_MXFP4=1
+    CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_mxfp4_longrun.yaml
   elif [ "${ATOM_DEBUG:-0}" = "1" ]; then
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_fp8_debug.yaml
   else
@@ -148,14 +156,14 @@ if [ "$MODE" = "atomfp8" ] || [ "$MODE" = "atom_fp8" ] || \
   fi
   # no-eager level=3 正式方案：enforce_eager=false + compilation_config.level=3 + sleep2
   # （sleep_mode 训练前释放 rollout KV/weights/CUDA graph，避免 backward OOM）。
-  EXTRA_ARGS+=(
+  [ "$ATOM_MXFP4" = "1" ] || EXTRA_ARGS+=(
     policy.generation.vllm_cfg.enforce_eager=false
     policy.generation.atom_cfg.engine_kwargs.enforce_eager=false
     policy.generation.atom_cfg.engine_kwargs.compilation_config.level=3
     policy.generation.vllm_cfg.enable_sleep_mode=true
     policy.generation.vllm_cfg.sleep_level=2
   )
-  if [ "$ATOM_BF16" = "0" ]; then
+  if [ "$ATOM_BF16" = "0" ] && [ "$ATOM_MXFP4" = "0" ]; then
     ATOM_ONLINE_QUANT="${ATOM_ONLINE_QUANT:-per_block_fp8}"
     EXTRA_ARGS+=(
       policy.generation.atom_cfg.online_quant_config.global_quant_config="$ATOM_ONLINE_QUANT"

@@ -41,6 +41,7 @@ from lumenrl.core.protocol import DataProto
 from lumenrl.moe.r3_scope import assert_supported_r3, r3_fields_from_config
 from lumenrl.core.types import AlgorithmName, TrainingBackend
 from lumenrl.engine.training.base_engine import BaseEngine, EngineRegistry
+from lumenrl.quantization.mxfp4_config import MXFP4Config
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,10 @@ class LumenActorWorker(BaseWorker):
 
         model_name = str(policy.get("model_name", ""))
         training_cfg = policy.get("training", {}) or {}
-        quant = get_nested_config(self.config, "quantization", "training", default={}) or {}
+        quant = dict(get_nested_config(self.config, "quantization", "training", default={}) or {})
+        mxfp4_cfg = MXFP4Config.from_config(get_nested_config(self.config, "quantization", default={}))
+        if mxfp4_cfg.training:
+            quant["mxfp4_spec"] = mxfp4_cfg.to_json()
 
         megatron_cfg = training_cfg.get("megatron_cfg", {}) or {}
         if bool(megatron_cfg.get("numa_affinity", False)):

@@ -591,6 +591,9 @@ class RolloutQuantConfig:
     # range utilisation. Only meaningful when the training side also uses pow-2
     # scales (NVTE_FP8_BLOCK_SCALING_FP32_SCALES=0, TE's default).
     use_weight_pow2_scale: bool = False
+    # precision=mxfp4 (ATOM only): W1x32/A1x32 MXFP4 GEMMs. "act" adds the ResQ
+    # activation residual Q(x - dQ(Q(x))) @ W through a second FP4 pass.
+    mxfp4_resq: str = "none"  # "none" | "act"
 
 
 @dataclass
@@ -598,6 +601,9 @@ class TrainingQuantConfig:
     fp8: Optional[str] = None
     fp8_recipe: str = "blockwise"
     fp8_weight_cache: bool = False
+    # Native MXFP4 actor GEMMs with the rollout's W1x32/A1x32 recipe. Requires
+    # quantization.rollout.precision=mxfp4; the ResQ mode follows the rollout.
+    mxfp4: bool = False
     # BF16 keep-outs at each end of the stack. None = follow rollout; an
     # asymmetric keep-out skews the importance ratio on those layers.
     num_first_layers_in_bf16: Optional[int] = None

@@ -29,6 +29,7 @@ from lumenrl.core.registry import ALGORITHM_REGISTRY
 from lumenrl.controller import DispatchMode, RayCluster, RayWorkerGroup, create_fused_worker_cls
 from lumenrl.controller.dispatch import dispatch_proto
 from lumenrl.engine.training.base_engine import BaseEngine, EngineRegistry
+from lumenrl.quantization.mxfp4_config import MXFP4Config
 from lumenrl.quantization.rollout_correction import apply_rollout_correction
 from lumenrl.trainer.callbacks import Callback, LoggingCallback
 from lumenrl.utils.metrics import MetricsTracker
@@ -576,6 +577,11 @@ class RLTrainer:
             engine_kwargs["max_model_len"] = int(max_model_len)
         if quant_cfg:
             engine_kwargs["online_quant_config"] = quant_cfg
+        mxfp4_cfg = MXFP4Config.from_config(self.config.quantization)
+        if mxfp4_cfg.rollout:
+            if quant_cfg:
+                raise ValueError("quantization.rollout.precision=mxfp4 excludes atom_cfg.online_quant_config")
+            engine_kwargs["lumenrl_mxfp4"] = mxfp4_cfg.to_json()
 
         extra = getattr(atom_cfg, "engine_kwargs", {}) or {}
         if extra:
@@ -1321,6 +1327,8 @@ class RLTrainer:
         self._ray_use_atom = self._gen_backend == "atom" and str(getattr(atom_cfg, "transport", "fifo")) == "ray_http"
         self._ray_rollout_mgr = None
         self._ray_vllm_engine = None
+        if MXFP4Config.from_config(self.config.quantization).rollout and not self._ray_use_atom:
+            raise ValueError("quantization.rollout.precision=mxfp4 needs generation_backend=atom with transport=ray_http")
         if self._ray_use_vllm:
             self._setup_ray_vllm_rollout(model_name, vcfg)
             self._atom_engine = None

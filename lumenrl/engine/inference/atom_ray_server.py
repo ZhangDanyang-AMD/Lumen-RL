@@ -9,6 +9,7 @@ generation and for the trainer to reuse the existing ZMQ CUDA-IPC weight sync.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import logging
 import os
@@ -61,6 +62,13 @@ class ATOMRayServer:
         from atom.rollout.async_engine import AsyncLLMEngine
 
         kwargs = dict(self.engine_kwargs)
+        mxfp4_spec = kwargs.pop("lumenrl_mxfp4", None)
+        if mxfp4_spec:
+            from lumenrl.quantization.mxfp4_config import ROLLOUT_ENV
+
+            # Read by the runner in ATOM's spawned engine process.
+            os.environ[ROLLOUT_ENV] = mxfp4_spec
+            kwargs["runner_qualname"] = "lumenrl.engine.inference.mxfp4_model_runner.MXFP4ModelRunner"
         kwargs.setdefault("model", self.model_name)
         kwargs.setdefault("master_addr", self._get_node_ip())
         kwargs.setdefault("port", self._get_free_port())
@@ -370,10 +378,14 @@ class ATOMRayServer:
     ) -> bool:
         if self.engine is None:
             raise RuntimeError("ATOMRayServer.launch() must be called before weight sync.")
-        if use_shm:
-            self._update_weights_from_shm_sync(version)
-        else:
-            self._update_weights_from_ipc_sync(version)
+        # Newer ATOM scopes a multi-bucket sync to one session (one sync id,
+        # one failure fence, one FINISH) and refuses non-final buckets outside it.
+        session = getattr(self.engine.core_mgr, "weight_sync_session", None)
+        with session() if callable(session) else contextlib.nullcontext():
+            if use_shm:
+                self._update_weights_from_shm_sync(version)
+            else:
+                self._update_weights_from_ipc_sync(version)
         return True
 
     def _get_zmq_handle(self) -> str:
