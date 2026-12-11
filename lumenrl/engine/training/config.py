@@ -179,6 +179,13 @@ class MegatronConfig:
     moe_mori_max_tokens_per_rank: Optional[int] = None
     moe_mori_kernel_type: Optional[str] = None
     moe_permute_fusion: bool = False
+    # ---- MXFP4 MoE experts (Sonic, PR#39) ----
+    # FP8 quantizes the expert GEMMs via TransformerEngine inside Megatron (a
+    # TransformerConfig flag). MXFP4 has no TE grouped GEMM, so the expert *module*
+    # is swapped for lumen SonicMoEExperts. None/"" keeps native Megatron experts.
+    mxfp4_moe_expert_recipe: Optional[str] = None   # None | bf16 | w4a16 | a4w4 | a8w4 | a8w4f
+    mxfp4_attn_linear_recipe: Optional[str] = None  # None | bf16 | a4w4 (qkv/proj linears)
+    mxfp4_moe_mori_current_stream: bool = True       # MORI dispatch/combine on current stream (first step finishes)
     # Distributed optimizer: shard FP32 master + Adam state across DP ranks.
     use_distributed_optimizer: bool = True
     # MILES numerical-alignment knobs for BF16 training.

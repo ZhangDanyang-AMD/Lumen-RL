@@ -251,6 +251,10 @@ class LumenActorWorker(BaseWorker):
                 "moe_mori_max_tokens_per_rank": meg_cfg.get("moe_mori_max_tokens_per_rank"),
                 "moe_mori_kernel_type": meg_cfg.get("moe_mori_kernel_type"),
                 "moe_permute_fusion": meg_cfg.get("moe_permute_fusion", False),
+                # MXFP4 MoE experts (Sonic, PR#39). None/"" -> native Megatron experts.
+                "mxfp4_moe_expert_recipe": meg_cfg.get("mxfp4_moe_expert_recipe", None),
+                "mxfp4_attn_linear_recipe": meg_cfg.get("mxfp4_attn_linear_recipe", None),
+                "mxfp4_moe_mori_current_stream": meg_cfg.get("mxfp4_moe_mori_current_stream", True),
                 # Single R3 key (see lumenrl/workers/actor_worker.py).
                 "moe_enable_routing_replay": bool(
                     get_nested_config(self.config, "moe", "r3", "enabled", default=False)

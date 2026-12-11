@@ -1,0 +1,165 @@
+"""Route Megatron-Core MoE experts through PR#39 Sonic MXFP4 grouped GEMMs for RL.
+
+Why this module exists (the FP8 vs FP4 asymmetry)
+-------------------------------------------------
+FP8 MoE RL needs no expert code: TransformerEngine quantizes every GEMM --
+including the MoE expert FC1/FC2 -- inside Megatron's ``MoELayer``, driven purely
+by the ``TransformerConfig`` FP8 fields (see ``megatron_native_engine._fp8_kwargs``).
+
+MXFP4 has no TE grouped/batched GEMM. So the experts themselves are swapped for
+``lumen.modules.sonic_moe.SonicMoEExperts`` (PR#39), which run the AITER pre-routed
+MXFP4 grouped GEMM + SwiGLU + routed-weight multiply and their backward. The router,
+token dispatch and combine stay Megatron/MORI, so R3 Rollout Routing Replay (which
+hooks the router) is unaffected.
+
+Call order in the engine
+-------------------------
+1. ``apply_mxfp4_moe_training(model, ...)`` AFTER the HF/dist weights are loaded onto
+   the plain Megatron experts and BEFORE the DDP wrapper, so the new stacked w1/w2
+   Parameters get bucketed by the distributed optimizer. The Sonic adapter reads the
+   already-loaded bf16 expert weights and keeps them as bf16 masters; MXFP4 packing
+   happens per-forward (cached per optimizer step).
+2. ``install_mxfp4_moe_pack_cache(model, optimizer)`` AFTER the optimizer is built, to
+   enable per-optimizer-step generation invalidation of the packed-weight cache. On the
+   forward-only path (no optimizer) install with ``optimizer=None`` -> fresh pack.
+
+Masters stay bf16, so the rollout weight sync is unchanged (it still ships bf16 /
+existing-recipe expert weights to vLLM/ATOM).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import torch.nn as nn
+
+logger = logging.getLogger(__name__)
+
+# Mirror lumen.config.EXPERT_RECIPES (validated again inside replace_megatron_moe_experts).
+SONIC_EXPERT_RECIPES = ("bf16", "w4a16", "a4w4", "a8w4", "a8w4f")
+
+# PR#39 env defaults that the Sonic path expects. Set as defaults only (setdefault),
+# so a launch script / config can still override any of them.
+_SONIC_ENV_DEFAULTS = {
+    "SONIC_MOE_GEMM_BACKEND": "triton",          # the adapter hard-requires this
+    "SONIC_MOE_PACK_CACHE": "1",
+    "R80_CACHE_GENERATION": "1",
+    "R80_DUAL_WEIGHT_PACK": "1",
+    "LUMEN_MORI_PRESYNC_PACK": "1",
+    "SONIC_MOE_BF16_WGRAD_MAIN_GRAD": "1",        # a4w4 wgrad into bf16 main_grad
+    "SONIC_MOE_MXFP4_WGRAD": "0",                 # native mxfp4 wgrad off by default
+}
+
+_MORI_CURRENT_STREAM_PATCHED = False
+
+
+def _apply_sonic_env_defaults() -> None:
+    for key, value in _SONIC_ENV_DEFAULTS.items():
+        os.environ.setdefault(key, value)
+
+
+def _install_mori_current_stream_once() -> bool:
+    """Run MORI dispatch/combine on the current stream (PR#39 reference behaviour).
+
+    With Megatron's default communication-stream path the first SonicMoE step does
+    not finish. No-op when Megatron's MoE token dispatcher has no ``_MoriManager``
+    (e.g. the alltoall/flex dispatcher), so it is safe to call unconditionally.
+    """
+    global _MORI_CURRENT_STREAM_PATCHED
+    if _MORI_CURRENT_STREAM_PATCHED:
+        return True
+    try:
+        from megatron.core.transformer.moe.token_dispatcher import _MoriManager
+    except Exception as exc:  # pragma: no cover - depends on megatron build
+        logger.info("MXFP4 MoE: no _MoriManager (%s); skipping current-stream patch", exc)
+        return False
+    import functools
+
+    def _on_current_stream(method):
+        @functools.wraps(method)
+        def wrapped(self, hidden_states, async_finish=True, allocate_on_comm_stream=True):
+            return method(self, hidden_states, False, False)
+
+        return wrapped
+
+    _MoriManager.dispatch = _on_current_stream(_MoriManager.dispatch)
+    _MoriManager.combine = _on_current_stream(_MoriManager.combine)
+    _MORI_CURRENT_STREAM_PATCHED = True
+    logger.info("MXFP4 MoE: patched _MoriManager dispatch/combine onto the current stream")
+    return True
+
+
+def apply_mxfp4_moe_training(
+    model: nn.Module,
+    *,
+    expert_recipe: str,
+    attn_linear_recipe: str | None = None,
+    mori_current_stream: bool = True,
+) -> int:
+    """Swap Megatron ``MoELayer.experts`` for Sonic MXFP4 experts; return count swapped.
+
+    ``expert_recipe`` is one of ``SONIC_EXPERT_RECIPES``. ``bf16`` installs the Sonic
+    adapter in its bf16 path (useful to A/B the adapter against native Megatron experts
+    with the quant kernels off). ``attn_linear_recipe`` optionally routes the attention
+    qkv/proj linears through MXFP4 as well (PR#39 ``install_mxfp4_attention_linears``).
+    """
+    recipe = str(expert_recipe or "").strip()
+    if recipe not in SONIC_EXPERT_RECIPES:
+        raise ValueError(
+            f"expert_recipe={recipe!r} is not one of {SONIC_EXPERT_RECIPES}"
+        )
+    _apply_sonic_env_defaults()
+
+    from lumen.modules.sonic_moe import replace_megatron_moe_experts
+
+    n = replace_megatron_moe_experts(model, precision_recipe=recipe)
+    if n == 0:
+        raise RuntimeError(
+            "apply_mxfp4_moe_training found no Megatron MoELayer.experts to replace; "
+            "is this actually a MoE model built with the Megatron MoE spec?"
+        )
+
+    if mori_current_stream:
+        _install_mori_current_stream_once()
+
+    attn = str(attn_linear_recipe or "").strip()
+    if attn and attn != "bf16":
+        try:
+            from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
+
+            os.environ.setdefault("LUMEN_ATTN_LINEAR_RECIPE", attn)
+            m = install_mxfp4_attention_linears(model)
+            logger.info("MXFP4 MoE: routed %d attention linears through recipe=%s", m, attn)
+        except Exception as exc:  # pragma: no cover - optional path
+            logger.warning("MXFP4 MoE: attention-linear recipe %s not applied: %s", attn, exc)
+
+    logger.info(
+        "apply_mxfp4_moe_training: swapped %d MoE expert modules to Sonic recipe=%s "
+        "(attn_linear_recipe=%s)", n, recipe, attn or "bf16",
+    )
+    return n
+
+
+def install_mxfp4_moe_pack_cache(model: nn.Module, optimizer=None) -> dict:
+    """Install the per-optimizer-step Sonic MXFP4 packed-weight cache lifecycle.
+
+    Idempotent per (model, optimizer). ``optimizer=None`` -> uncached (fresh pack each
+    forward), which is correct for a forward-only / reference engine. A later call with a
+    real optimizer upgrades the uncached route to generation invalidation.
+    """
+    from lumen.modules.mxfp4_pack_cache import (
+        collect_cache_modules,
+        install_mxfp4_pack_cache_lifecycle,
+    )
+
+    if not collect_cache_modules(model):
+        return {"ok": False, "reason": "no_sonic_expert_cache_modules"}
+    return install_mxfp4_pack_cache_lifecycle(model, optimizer)
+
+
+__all__ = [
+    "SONIC_EXPERT_RECIPES",
+    "apply_mxfp4_moe_training",
+    "install_mxfp4_moe_pack_cache",
+]

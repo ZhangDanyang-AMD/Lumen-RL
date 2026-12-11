@@ -587,6 +587,34 @@ class MegatronNativeEngine(MegatronBaseEngine):
             self.module = model.cuda()
         self._tfcfg = tfcfg
 
+        # ---- MXFP4 MoE experts (Sonic) ----
+        # FP8 gets its expert quantization from TransformerEngine *inside* Megatron
+        # (see fp8_kwargs); MXFP4 has no TE grouped GEMM, so swap the plain Megatron
+        # MoELayer.experts for lumen SonicMoEExperts here -- AFTER the HF/dist weights
+        # are loaded (the adapter reads them) and BEFORE the DDP wrapper buckets the
+        # new w1/w2 Parameters. Router/dispatch/combine stay Megatron/MORI, so R3 is
+        # unaffected. ``{}``/None recipe means plain Megatron experts, exactly as before.
+        self._mxfp4_moe_recipe = None
+        if self._is_moe:
+            _mxfp4_recipe = str(ec.get("mxfp4_moe_expert_recipe") or "").strip() or None
+            if _mxfp4_recipe:
+                from lumenrl.quantization.mxfp4_moe import apply_mxfp4_moe_training
+
+                _n_swapped = apply_mxfp4_moe_training(
+                    self.module,
+                    expert_recipe=_mxfp4_recipe,
+                    attn_linear_recipe=(str(ec.get("mxfp4_attn_linear_recipe") or "") or None),
+                    mori_current_stream=bool(ec.get("mxfp4_moe_mori_current_stream", True)),
+                )
+                self._mxfp4_moe_recipe = _mxfp4_recipe
+                if self._rank() == 0:
+                    print(
+                        "[MegatronNativeEngine] MXFP4 MoE experts (Sonic): "
+                        f"swapped {_n_swapped} modules, expert_recipe={_mxfp4_recipe}, "
+                        f"attn_linear_recipe={ec.get('mxfp4_attn_linear_recipe') or 'bf16'}",
+                        flush=True,
+                    )
+
         if fp8_kwargs:
             self._check_fp8_usable(fp8_kwargs, tfcfg)
             if str(fp8_kwargs.get("fp8_recipe", "")).lower() == "blockwise":
@@ -637,6 +665,14 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 "%d params, no DDP wrapper and no optimizer.",
                 self._rank(), sum(p.numel() for p in self.module.parameters()),
             )
+            if getattr(self, "_mxfp4_moe_recipe", None):
+                # Forward-only / reference engine: no optimizer, so the Sonic pack
+                # cache runs uncached (fresh pack each forward).
+                from lumenrl.quantization.mxfp4_moe import install_mxfp4_moe_pack_cache
+
+                _pc = install_mxfp4_moe_pack_cache(self.module, None)
+                if self._rank() == 0:
+                    print(f"[MegatronNativeEngine] MXFP4 MoE pack cache (forward-only): {_pc}", flush=True)
             return
 
         # ---- distributed optimizer + scheduler ----
@@ -702,6 +738,16 @@ class MegatronNativeEngine(MegatronBaseEngine):
             **opt_kwargs,
         )
         self.optimizer = get_megatron_optimizer(opt_cfg, model_chunks=[self._ddp])
+
+        if getattr(self, "_mxfp4_moe_recipe", None):
+            # Enable per-optimizer-step generation invalidation of the Sonic MXFP4
+            # packed-weight cache now that the optimizer exists (repack deferred to the
+            # next forward after the optimizer's param copy/sync).
+            from lumenrl.quantization.mxfp4_moe import install_mxfp4_moe_pack_cache
+
+            _pc = install_mxfp4_moe_pack_cache(self.module, self.optimizer)
+            if self._rank() == 0:
+                print(f"[MegatronNativeEngine] MXFP4 MoE pack cache: {_pc}", flush=True)
 
         warmup = int(oc.get("lr_warmup_steps", 10))
         base_lr = float(oc.get("lr", 1e-6))
