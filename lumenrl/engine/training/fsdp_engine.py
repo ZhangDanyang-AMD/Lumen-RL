@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import gc
 import logging
-import os
+from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Any, Callable, ContextManager, Optional
+from typing import Any, ContextManager
 
 import torch
 import torch.distributed as dist
-import torch.nn as nn
+from torch import nn
 from torch.distributed.tensor import DTensor
 
 from lumenrl.core.config import (
@@ -37,7 +37,11 @@ from lumenrl.core.config import (
     HFModelConfig,
     OptimizerConfig,
 )
-from lumenrl.engine.training.base_engine import BaseEngine, BaseEngineCtx, EngineRegistry
+from lumenrl.engine.training.base_engine import (
+    BaseEngine,
+    BaseEngineCtx,
+    EngineRegistry,
+)
 from lumenrl.engine.training.fsdp_backend import FSDP2Backend
 from lumenrl.utils.fsdp_utils import (
     fsdp2_clip_grad_norm_,
@@ -55,6 +59,12 @@ from lumenrl.utils.torch_functional import (
     entropy_from_logits,
     logprobs_from_logits,
 )
+
+
+def _fast_update() -> bool:
+    """Skip per-micro empty_cache and defer host scalar reads."""
+    return os.environ.get("LUMENRL_ACTOR_UPDATE_FAST", "0") == "1"
+
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LUMENRL_LOGGING_LEVEL", "WARN"))
@@ -265,7 +275,8 @@ class FSDP2Engine(BaseEngine):
 
             if use_packing:
                 from lumenrl.engine.training.packing import (
-                    PackingContext, pack_sequences,
+                    PackingContext,
+                    pack_sequences,
                 )
                 from lumenrl.moe.rollout_routing import RoutingReplayContext
                 ids = mb["input_ids"]
@@ -298,7 +309,7 @@ class FSDP2Engine(BaseEngine):
             # not accumulate fragmentation across the ~batch/micro-bsz iterations.
             # Default-on (matches verl); the small sync cost is worth the lower peak.
             del loss, meta
-            if torch.cuda.is_available():
+            if torch.cuda.is_available() and not _fast_update():
                 torch.cuda.empty_cache()
 
         return self._postprocess_batch(output_lst)
@@ -357,7 +368,7 @@ class FSDP2Engine(BaseEngine):
 
         meta = {
             "model_output": model_output,
-            "loss": loss.detach().item(),
+            "loss": loss.detach() if _fast_update() else loss.detach().item(),
             "metrics": metrics,
         }
         return loss, meta
@@ -529,7 +540,8 @@ class FSDP2Engine(BaseEngine):
                 for key, val in o["model_output"].items():
                     model_output.setdefault(key, []).append(val)
             if "loss" in o:
-                losses.append(o["loss"])
+                v = o["loss"]
+                losses.append(v.item() if isinstance(v, torch.Tensor) else v)
             if "metrics" in o:
                 for key, val in o["metrics"].items():
                     aggregated_metrics.setdefault(key, []).append(val)
@@ -616,7 +628,7 @@ class FSDP2Engine(BaseEngine):
         self,
         local_path: str,
         global_step: int = 0,
-        max_ckpt_to_keep: Optional[int] = None,
+        max_ckpt_to_keep: int | None = None,
         **kwargs: Any,
     ) -> None:
         assert self.module is not None
@@ -695,7 +707,6 @@ class FSDP2Engine(BaseEngine):
 @EngineRegistry.register(model_type="language_model", backend=["fsdp", "fsdp2"])
 class FSDP2EngineWithLMHead(FSDP2Engine):
     """Language-model variant — the default for policy/actor training."""
-    pass
 
 
 # ------------------------------------------------------------------
