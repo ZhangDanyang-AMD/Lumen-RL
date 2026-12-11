@@ -1,7 +1,7 @@
 [submodule "third_party/Lumen"]
 	path = third_party/Lumen
 	url = https://github.com/ZhangDanyang-AMD/Lumen.git
-	branch = dev/RL
+	branch = dev/RL-mxfp4moe-20261211
 [submodule "third_party/aiter"]
 	path = third_party/aiter
 	url = https://github.com/ZhangDanyang-AMD/aiter.git
