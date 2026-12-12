@@ -184,7 +184,8 @@ class MegatronConfig:
     # TransformerConfig flag). MXFP4 has no TE grouped GEMM, so the expert *module*
     # is swapped for lumen SonicMoEExperts. None/"" keeps native Megatron experts.
     mxfp4_moe_expert_recipe: Optional[str] = None   # None | bf16 | w4a16 | a4w4 | a8w4 | a8w4f
-    mxfp4_attn_linear_recipe: Optional[str] = None  # None | bf16 | a4w4 (qkv/proj linears)
+    mxfp4_attn_linear_recipe: Optional[str] = None  # None | bf16 | a4w4 (qkv/proj linears; needs local-spec)
+    mxfp4_num_last_layers_bf16: int = 0              # keep trailing N decoder layers bf16 (experts+attn); router always bf16
     mxfp4_moe_mori_current_stream: bool = True       # MORI dispatch/combine on current stream (first step finishes)
     # Distributed optimizer: shard FP32 master + Adam state across DP ranks.
     use_distributed_optimizer: bool = True

@@ -604,6 +604,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     self.module,
                     expert_recipe=_mxfp4_recipe,
                     attn_linear_recipe=(str(ec.get("mxfp4_attn_linear_recipe") or "") or None),
+                    num_last_layers_bf16=int(ec.get("mxfp4_num_last_layers_bf16") or 0),
                     mori_current_stream=bool(ec.get("mxfp4_moe_mori_current_stream", True)),
                 )
                 self._mxfp4_moe_recipe = _mxfp4_recipe
@@ -611,7 +612,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     print(
                         "[MegatronNativeEngine] MXFP4 MoE experts (Sonic): "
                         f"swapped {_n_swapped} modules, expert_recipe={_mxfp4_recipe}, "
-                        f"attn_linear_recipe={ec.get('mxfp4_attn_linear_recipe') or 'bf16'}",
+                        f"attn_linear_recipe={ec.get('mxfp4_attn_linear_recipe') or 'bf16'}, "
+                        f"last_{int(ec.get('mxfp4_num_last_layers_bf16') or 0)}_layers_bf16",
                         flush=True,
                     )
 

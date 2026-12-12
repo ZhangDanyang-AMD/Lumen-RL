@@ -90,19 +90,26 @@ def _install_mori_current_stream_once() -> bool:
     return True
 
 
+def _decoder_layers(model: nn.Module) -> list:
+    return list(getattr(getattr(model, "decoder", None), "layers", []) or [])
+
+
 def apply_mxfp4_moe_training(
     model: nn.Module,
     *,
     expert_recipe: str,
     attn_linear_recipe: str | None = None,
+    num_last_layers_bf16: int = 0,
     mori_current_stream: bool = True,
 ) -> int:
     """Swap Megatron ``MoELayer.experts`` for Sonic MXFP4 experts; return count swapped.
 
-    ``expert_recipe`` is one of ``SONIC_EXPERT_RECIPES``. ``bf16`` installs the Sonic
-    adapter in its bf16 path (useful to A/B the adapter against native Megatron experts
-    with the quant kernels off). ``attn_linear_recipe`` optionally routes the attention
-    qkv/proj linears through MXFP4 as well (PR#39 ``install_mxfp4_attention_linears``).
+    ``expert_recipe`` is one of ``SONIC_EXPERT_RECIPES``. ``num_last_layers_bf16`` keeps
+    the trailing N decoder layers in bf16 (experts + attention), mirroring the dense
+    recipe's bf16 tail. The MoE router is never quantized here (only the expert GEMMs and,
+    when ``attn_linear_recipe`` is set and the linears are patchable, the attention
+    qkv/proj projections). ``attn_linear_recipe`` requires Megatron *local-spec*
+    ColumnParallel/RowParallel linears; TE-spec (fused) attention is skipped with a warning.
     """
     recipe = str(expert_recipe or "").strip()
     if recipe not in SONIC_EXPERT_RECIPES:
@@ -113,32 +120,75 @@ def apply_mxfp4_moe_training(
 
     from lumen.modules.sonic_moe import replace_megatron_moe_experts
 
-    n = replace_megatron_moe_experts(model, precision_recipe=recipe)
-    if n == 0:
-        raise RuntimeError(
-            "apply_mxfp4_moe_training found no Megatron MoELayer.experts to replace; "
-            "is this actually a MoE model built with the Megatron MoE spec?"
-        )
+    # bf16 tail: the trailing N layers stay NATIVE Megatron (experts + attention),
+    # which is the true bf16 reference. We hide them from model.decoder.layers while
+    # swapping, so replace_megatron_moe_experts / the attention installer only touch
+    # layers [0, cutoff). (Flipping a swapped expert to precision_recipe='bf16' is NOT
+    # used: the Sonic bf16 path needs aiter moe.sonicmoe, absent in a4w4-only builds.)
+    decoder = getattr(model, "decoder", None)
+    layers_full = getattr(decoder, "layers", None) if decoder is not None else None
+    n_bf16 = max(0, int(num_last_layers_bf16))
+    L = len(layers_full) if (layers_full is not None and hasattr(layers_full, "__len__")) else 0
+    hide = decoder is not None and L > 0 and 0 < n_bf16 < L
+    cutoff = (L - n_bf16) if hide else L
+    attn = str(attn_linear_recipe or "").strip()
+
+    if hide:
+        decoder.layers = type(layers_full)(list(layers_full)[:cutoff])
+    try:
+        n = replace_megatron_moe_experts(model, precision_recipe=recipe)
+        if n == 0:
+            raise RuntimeError(
+                "apply_mxfp4_moe_training found no Megatron MoELayer.experts to replace; "
+                "is this actually a MoE model built with the Megatron MoE spec?"
+            )
+        attn_count = 0
+        if attn and attn != "bf16":
+            attn_count = _install_attn_linears(model, attn)
+    finally:
+        if hide:
+            decoder.layers = layers_full
 
     if mori_current_stream:
         _install_mori_current_stream_once()
 
-    attn = str(attn_linear_recipe or "").strip()
-    if attn and attn != "bf16":
-        try:
-            from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
-
-            os.environ.setdefault("LUMEN_ATTN_LINEAR_RECIPE", attn)
-            m = install_mxfp4_attention_linears(model)
-            logger.info("MXFP4 MoE: routed %d attention linears through recipe=%s", m, attn)
-        except Exception as exc:  # pragma: no cover - optional path
-            logger.warning("MXFP4 MoE: attention-linear recipe %s not applied: %s", attn, exc)
-
     logger.info(
-        "apply_mxfp4_moe_training: swapped %d MoE expert modules to Sonic recipe=%s "
-        "(attn_linear_recipe=%s)", n, recipe, attn or "bf16",
+        "apply_mxfp4_moe_training: experts->Sonic recipe=%s (%d layers swapped, last %d "
+        "layers native bf16), attn_linear_recipe=%s (%d linears patched), router unquantized",
+        recipe, n, n_bf16 if hide else 0, attn or "bf16", attn_count,
     )
     return n
+
+
+def _install_attn_linears(model: nn.Module, recipe: str) -> int:
+    """Route attention qkv/proj through MXFP4 on the currently-visible decoder layers.
+
+    PR#39's installer patches Megatron local-spec ColumnParallel/RowParallelLinear.
+    The RL engine builds the TE spec (fused TELayerNormColumnParallelLinear), which this
+    cannot patch -- then it warns and returns 0 (experts stay a4w4 regardless).
+    """
+    try:
+        from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
+    except Exception as exc:  # pragma: no cover
+        logger.warning("MXFP4 MoE: attention-linear module unavailable: %s", exc)
+        return 0
+    os.environ.setdefault("LUMEN_ATTN_LINEAR_RECIPE", recipe)
+    layers = _decoder_layers(model)
+    kinds = sorted({
+        type(getattr(getattr(layer, "self_attention", None), name, None)).__name__
+        for layer in layers[:1]
+        for name in ("linear_qkv", "linear_proj")
+    })
+    logger.info("MXFP4 MoE: attention linear types (layer 0): %s", kinds)
+    try:
+        return install_mxfp4_attention_linears(model)
+    except TypeError as exc:
+        logger.warning(
+            "MXFP4 MoE: attention qkv/proj NOT quantized -- %s. The RL engine builds the "
+            "TE (fused) attention spec; a4w4 attention linears need the Megatron local spec. "
+            "Experts remain a4w4.", exc,
+        )
+        return 0
 
 
 def install_mxfp4_moe_pack_cache(model: nn.Module, optimizer=None) -> dict:
