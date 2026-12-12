@@ -190,34 +190,63 @@ def _install_attn_linears(model: nn.Module, recipe: str) -> int:
         return 0
 
 
+def _resolve_attn_linear_op():
+    """Prefer the dense Qwen3-8B RL op (ResQ + FP4 Hadamard backward); fall back to PR#39.
+
+    Returns ``(kind, callable_or_fns)`` where kind is 'dense' (MXFP4Linear with ResQ) or
+    'sonic' (PR#39 ``_MXFP4LinearFn`` + pack cache). The dense op reuses
+    ``lumenrl.quantization.mxfp4.MXFP4Linear`` -- the exact operator the dense MXFP4 RL
+    runs, including the detached activation-residual (ResQ) recipe.
+    """
+    resq = os.environ.get("LUMEN_ATTN_RESQ", "1") != "0"
+    try:
+        from lumenrl.quantization.mxfp4 import MXFP4Linear
+
+        return "dense", (MXFP4Linear, resq)
+    except Exception as exc:
+        logger.info("MXFP4 MoE: dense MXFP4Linear unavailable (%s); using PR#39 _MXFP4LinearFn", exc)
+        from lumen.modules.mxfp4_attention_linear import (
+            _MXFP4LinearFn,
+            _WeightPackCache,
+            _aiter_ops,
+        )
+
+        _aiter_ops()
+        return "sonic", (_MXFP4LinearFn, _WeightPackCache)
+
+
 def _install_te_mxfp4_attention(model: nn.Module) -> int:
     """Wrap TE attention linears so their GEMM runs in MXFP4 a4w4.
 
     TELayerNormColumnParallelLinear fuses an (RMS)LayerNorm before a column-parallel
     GEMM; TERowParallelLinear is a row-parallel GEMM. We reproduce the norm in-Python and
-    route the projection through PR#39's ``_MXFP4LinearFn`` (bf16 master, a4w4 fprop +
-    bf16/a4w4 backward, weight-pack cache). Assumes expert_tensor_parallel_size handling
-    is not needed here (attention TP=1 in the RL MoE configs); a TP>1 row-parallel reduce
-    would need the tensor-parallel all-reduce and is intentionally not added yet.
+    route the projection through the DENSE Qwen3-8B op ``MXFP4Linear`` (ResQ act-residual +
+    FP4 Hadamard backward) when available, else PR#39 ``_MXFP4LinearFn``. TP=1 assumed for
+    the row-parallel proj (a TP>1 all-reduce is not added yet).
     """
     import torch
-    from lumen.modules.mxfp4_attention_linear import (
-        _MXFP4LinearFn,
-        _WeightPackCache,
-        _aiter_ops,
-    )
 
-    _aiter_ops()  # fail loudly here if the a4w4 linear GEMM is unavailable
+    kind, ops = _resolve_attn_linear_op()
 
     def _wrap(lin: nn.Module, with_norm: bool) -> bool:
         if lin is None or getattr(lin, "_lumen_te_mxfp4", False):
             return False
         if type(lin).__name__ not in _TE_LINEARS:
             return False
-        cache = _WeightPackCache(lin, None)
         ln_w = getattr(lin, "layer_norm_weight", None) if with_norm else None
         eps = float(getattr(lin, "eps", 1e-5) or 1e-5)
-        gaf = bool(getattr(lin, "fuse_wgrad_accumulation", False))
+        if kind == "dense":
+            MXFP4Linear, resq = ops
+
+            def _proj(inp):
+                return MXFP4Linear.apply(inp, lin.weight, resq)
+        else:
+            _MXFP4LinearFn, _WeightPackCache = ops
+            cache = _WeightPackCache(lin, None)
+            gaf = bool(getattr(lin, "fuse_wgrad_accumulation", False))
+
+            def _proj(inp):
+                return _MXFP4LinearFn.apply(inp, lin.weight, cache.get(lin.weight), gaf)
 
         def _forward(x, *args, **kwargs):
             inp = x
@@ -225,8 +254,7 @@ def _install_te_mxfp4_attention(model: nn.Module) -> int:
                 xf = inp.float()
                 inp = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
                        * ln_w.float()).to(x.dtype)
-            out = _MXFP4LinearFn.apply(inp, lin.weight, cache.get(lin.weight), gaf)
-            return out, None
+            return _proj(inp), None
 
         lin.forward = _forward
         lin._lumen_te_mxfp4 = True
@@ -239,7 +267,8 @@ def _install_te_mxfp4_attention(model: nn.Module) -> int:
             continue
         count += int(_wrap(getattr(attn, "linear_qkv", None), with_norm=True))
         count += int(_wrap(getattr(attn, "linear_proj", None), with_norm=False))
-    logger.info("MXFP4 MoE: wrapped %d TE attention linears for a4w4", count)
+    logger.info("MXFP4 MoE: wrapped %d TE attention linears for a4w4 (op=%s, resq=%s)",
+                count, kind, os.environ.get("LUMEN_ATTN_RESQ", "1") != "0")
     return count
 
 
