@@ -136,7 +136,15 @@ def apply_mxfp4_moe_training(
     if hide:
         decoder.layers = type(layers_full)(list(layers_full)[:cutoff])
     try:
-        n = replace_megatron_moe_experts(model, precision_recipe=recipe)
+        try:
+            # pr39-head signature
+            n = replace_megatron_moe_experts(model, precision_recipe=recipe)
+        except TypeError:
+            # newer lumen: replace(model) only, recipe set on the adapters afterwards
+            n = replace_megatron_moe_experts(model)
+            for _m in model.modules():
+                if type(_m).__name__ == "SonicMoEExperts":
+                    _m.precision_recipe = recipe
         if n == 0:
             raise RuntimeError(
                 "apply_mxfp4_moe_training found no Megatron MoELayer.experts to replace; "
