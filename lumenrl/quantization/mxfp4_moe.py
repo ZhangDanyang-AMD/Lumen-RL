@@ -160,18 +160,17 @@ def apply_mxfp4_moe_training(
     return n
 
 
-def _install_attn_linears(model: nn.Module, recipe: str) -> int:
-    """Route attention qkv/proj through MXFP4 on the currently-visible decoder layers.
+_LOCAL_LINEARS = ("ColumnParallelLinear", "RowParallelLinear")
+_TE_LINEARS = ("TELayerNormColumnParallelLinear", "TERowParallelLinear")
 
-    PR#39's installer patches Megatron local-spec ColumnParallel/RowParallelLinear.
-    The RL engine builds the TE spec (fused TELayerNormColumnParallelLinear), which this
-    cannot patch -- then it warns and returns 0 (experts stay a4w4 regardless).
+
+def _install_attn_linears(model: nn.Module, recipe: str) -> int:
+    """Route attention qkv/proj through MXFP4 a4w4 on the visible decoder layers.
+
+    Dispatches on the linear type: Megatron local-spec Column/RowParallelLinear use
+    PR#39's ``install_mxfp4_attention_linears``; the RL engine's TE (fused) spec
+    (TELayerNormColumnParallelLinear / TERowParallelLinear) uses the TE wrapper below.
     """
-    try:
-        from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
-    except Exception as exc:  # pragma: no cover
-        logger.warning("MXFP4 MoE: attention-linear module unavailable: %s", exc)
-        return 0
     os.environ.setdefault("LUMEN_ATTN_LINEAR_RECIPE", recipe)
     layers = _decoder_layers(model)
     kinds = sorted({
@@ -180,15 +179,68 @@ def _install_attn_linears(model: nn.Module, recipe: str) -> int:
         for name in ("linear_qkv", "linear_proj")
     })
     logger.info("MXFP4 MoE: attention linear types (layer 0): %s", kinds)
+    if any(k in _TE_LINEARS for k in kinds):
+        return _install_te_mxfp4_attention(model)
     try:
+        from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
+
         return install_mxfp4_attention_linears(model)
-    except TypeError as exc:
-        logger.warning(
-            "MXFP4 MoE: attention qkv/proj NOT quantized -- %s. The RL engine builds the "
-            "TE (fused) attention spec; a4w4 attention linears need the Megatron local spec. "
-            "Experts remain a4w4.", exc,
-        )
+    except Exception as exc:
+        logger.warning("MXFP4 MoE: attention qkv/proj NOT quantized (%s)", exc)
         return 0
+
+
+def _install_te_mxfp4_attention(model: nn.Module) -> int:
+    """Wrap TE attention linears so their GEMM runs in MXFP4 a4w4.
+
+    TELayerNormColumnParallelLinear fuses an (RMS)LayerNorm before a column-parallel
+    GEMM; TERowParallelLinear is a row-parallel GEMM. We reproduce the norm in-Python and
+    route the projection through PR#39's ``_MXFP4LinearFn`` (bf16 master, a4w4 fprop +
+    bf16/a4w4 backward, weight-pack cache). Assumes expert_tensor_parallel_size handling
+    is not needed here (attention TP=1 in the RL MoE configs); a TP>1 row-parallel reduce
+    would need the tensor-parallel all-reduce and is intentionally not added yet.
+    """
+    import torch
+    from lumen.modules.mxfp4_attention_linear import (
+        _MXFP4LinearFn,
+        _WeightPackCache,
+        _aiter_ops,
+    )
+
+    _aiter_ops()  # fail loudly here if the a4w4 linear GEMM is unavailable
+
+    def _wrap(lin: nn.Module, with_norm: bool) -> bool:
+        if lin is None or getattr(lin, "_lumen_te_mxfp4", False):
+            return False
+        if type(lin).__name__ not in _TE_LINEARS:
+            return False
+        cache = _WeightPackCache(lin, None)
+        ln_w = getattr(lin, "layer_norm_weight", None) if with_norm else None
+        eps = float(getattr(lin, "eps", 1e-5) or 1e-5)
+        gaf = bool(getattr(lin, "fuse_wgrad_accumulation", False))
+
+        def _forward(x, *args, **kwargs):
+            inp = x
+            if ln_w is not None:
+                xf = inp.float()
+                inp = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
+                       * ln_w.float()).to(x.dtype)
+            out = _MXFP4LinearFn.apply(inp, lin.weight, cache.get(lin.weight), gaf)
+            return out, None
+
+        lin.forward = _forward
+        lin._lumen_te_mxfp4 = True
+        return True
+
+    count = 0
+    for layer in _decoder_layers(model):
+        attn = getattr(layer, "self_attention", None)
+        if attn is None:
+            continue
+        count += int(_wrap(getattr(attn, "linear_qkv", None), with_norm=True))
+        count += int(_wrap(getattr(attn, "linear_proj", None), with_norm=False))
+    logger.info("MXFP4 MoE: wrapped %d TE attention linears for a4w4", count)
+    return count
 
 
 def install_mxfp4_moe_pack_cache(model: nn.Module, optimizer=None) -> dict:
