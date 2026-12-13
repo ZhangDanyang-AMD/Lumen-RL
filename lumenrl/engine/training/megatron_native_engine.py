@@ -511,16 +511,68 @@ class MegatronNativeEngine(MegatronBaseEngine):
             spec = self._spec.build_layer_spec(
                 tfcfg, dsa_topk_backend=str(ec.get("dsa_topk_backend", "torch")),
             )
-        elif self._is_moe:
-            # MoE: get_gpt_decoder_block_spec builds per-layer specs with the routed
-            # expert MLP (grouped-GEMM TEGroupedLinear or sequential local experts)
-            # and standalone pre-MLP RMSNorm, driven by the TransformerConfig MoE
-            # fields above. Attention keeps the fused TE qkv layer-norm-linear.
-            spec = get_gpt_decoder_block_spec(tfcfg, use_transformer_engine=True)
         else:
-            # TransformerEngine spec: fused TELayerNormColumnParallelLinear +
-            # TEDotProductAttention (CK/aotriton fused attn), TE RMSNorm.
-            spec = get_gpt_layer_with_transformer_engine_spec(qk_layernorm=True)
+            # TE spec by default; use_transformer_engine=False builds the Megatron LOCAL
+            # spec (ColumnParallel/RowParallelLinear, separate RMSNorm, no TE) for images
+            # without TransformerEngine. Local spec also lets PR#39's attention a4w4 patch
+            # apply to qkv/proj. Auto-off when transformer_engine is not importable.
+            _use_te = bool(ec.get("use_transformer_engine", True))
+            if _use_te:
+                import importlib.util as _u
+                if _u.find_spec("transformer_engine") is None:
+                    _use_te = False
+                    logger.warning("MegatronNativeEngine: transformer_engine not importable -> local (non-TE) spec")
+            self._use_te = _use_te
+            _norm = getattr(tfcfg, "normalization", "RMSNorm")
+            if not _use_te:
+                # Non-TE: apex FusedLayerNorm asserts on RMSNorm. Force Megatron's
+                # torch-native norm (RMSNorm-capable) as LNImpl everywhere it is read.
+                try:
+                    from megatron.core.transformer.torch_norm import WrappedTorchNorm as _WTN
+                    from megatron.core.models.gpt import gpt_layer_specs as _gls
+                    _gls.LNImpl = _WTN
+                    import megatron.core.models.gpt.moe_module_specs as _mms  # noqa
+                    if hasattr(_mms, "LNImpl"):
+                        _mms.LNImpl = _WTN
+                except Exception as _exc:
+                    logger.warning("MegatronNativeEngine: could not force WrappedTorchNorm: %s", _exc)
+                # Non-TE: megatron's is_te_min_version() does get_te_version() (None) >= Version
+                # and crashes on the optimizer offload path. Make it return False when TE is absent.
+                try:
+                    import megatron.core.utils as _mcu
+                    _orig_istemin = _mcu.is_te_min_version
+
+                    def _safe_is_te_min_version(*a, **k):
+                        try:
+                            return _orig_istemin(*a, **k)
+                        except TypeError:
+                            return False
+
+                    _mcu.is_te_min_version = _safe_is_te_min_version
+                except Exception as _exc:
+                    logger.warning("MegatronNativeEngine: could not guard is_te_min_version: %s", _exc)
+                # Non-TE: megatron MoE moe_utils references a module global te_general_gemm
+                # that is never bound when TE is absent -> NameError in the router. Bind it to
+                # None so the `if te_general_gemm is not None` branch falls back to torch gemm.
+                try:
+                    import megatron.core.transformer.moe.moe_utils as _mu
+                    if getattr(_mu, "te_general_gemm", "__missing__") == "__missing__":
+                        _mu.te_general_gemm = None
+                except Exception as _exc:
+                    logger.warning("MegatronNativeEngine: could not bind te_general_gemm: %s", _exc)
+            if self._is_moe:
+                try:
+                    spec = get_gpt_decoder_block_spec(tfcfg, use_transformer_engine=_use_te, normalization=_norm)
+                except TypeError:
+                    spec = get_gpt_decoder_block_spec(tfcfg, use_transformer_engine=_use_te)
+            elif _use_te:
+                spec = get_gpt_layer_with_transformer_engine_spec(qk_layernorm=True)
+            else:
+                from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_local_spec
+                try:
+                    spec = get_gpt_layer_local_spec(qk_layernorm=True, normalization=_norm)
+                except TypeError:
+                    spec = get_gpt_layer_local_spec(qk_layernorm=True)
 
         if self._r3_enabled:
             from lumenrl.engine.training.megatron_r3_replay import clear_stale_instances
@@ -856,7 +908,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
             )
         moe_ffn = d.moe_ffn
 
-        non_expert_full = non_expert_hf_to_megatron(hf_state, d)
+        non_expert_full = non_expert_hf_to_megatron(hf_state, d, te=getattr(self, "_use_te", True))
         ssd = model.sharded_state_dict()
         offset = _pp_layer_offset(model)
 
@@ -1280,6 +1332,62 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 out.append((k, t))
         return out
 
+    def _export_local_fused(self):
+        """Yield ``(hf_name, tensor)`` for a local-spec MoE (TP=PP=CP=1), experts fused.
+
+        Non-expert params go through the HF bridge (it already accepts the local-spec
+        ``input_layernorm`` / ``pre_mlp_layernorm`` names). Routed experts are EP
+        all-gathered per layer and emitted as the fused ``mlp.experts.gate_up_proj``
+        ``(E, 2I, H)`` / ``mlp.experts.down_proj`` ``(E, H, I)`` tensors that ATOM's
+        updater maps to ``w13_weight`` / ``w2_weight``. Handles both ``SonicMoEExperts``
+        (stacked ``w1 (E_l, H, 2I)`` / ``w2 (E_l, I, H)``) and native Megatron
+        ``SequentialMLP`` (the bf16 tail layers).
+
+        A generator whose every yield sits behind a collective: all ranks must drain it.
+        """
+        from megatron.core import parallel_state as mpu
+        from lumenrl.engine.training.bridges import gpt
+
+        if (mpu.get_tensor_model_parallel_world_size() != 1
+                or mpu.get_pipeline_model_parallel_world_size() != 1
+                or mpu.get_context_parallel_world_size() != 1):
+            raise RuntimeError("_export_local_fused supports TP=PP=CP=1 only")
+        ep = mpu.get_expert_model_parallel_world_size()
+        ep_group = mpu.get_expert_model_parallel_group() if ep > 1 else None
+
+        def _ep_cat(t: torch.Tensor) -> torch.Tensor:
+            t = t.detach().contiguous()
+            if ep == 1:
+                return t
+            parts = [torch.empty_like(t) for _ in range(ep)]
+            dist.all_gather(parts, t, group=ep_group)
+            return torch.cat(parts, dim=0)
+
+        def _non_expert():
+            for name, p in self.module.named_parameters():
+                if ".mlp.experts." in name:
+                    continue
+                yield name, p.detach().contiguous()
+
+        yield from gpt.megatron_to_hf(_non_expert(), self._dims)
+
+        for li, layer in enumerate(self.module.decoder.layers):
+            ex = layer.mlp.experts
+            if type(ex).__name__ == "SonicMoEExperts":
+                w1 = _ep_cat(ex.w1)   # (E, H, 2I)
+                w2 = _ep_cat(ex.w2)   # (E, I, H)
+                gate_up = w1.transpose(1, 2).contiguous()
+                down = w2.transpose(1, 2).contiguous()
+                del w1, w2
+            else:
+                fc1 = torch.stack([e.linear_fc1.weight.detach() for e in ex.local_experts], 0)
+                fc2 = torch.stack([e.linear_fc2.weight.detach() for e in ex.local_experts], 0)
+                gate_up = _ep_cat(fc1)  # (E, 2I, H)
+                down = _ep_cat(fc2)     # (E, H, I)
+                del fc1, fc2
+            yield f"model.layers.{li}.mlp.experts.gate_up_proj", gate_up
+            yield f"model.layers.{li}.mlp.experts.down_proj", down
+
     def get_per_tensor_param(self, **kwargs):
         """Yield the whole model as (rollout_name, tensor), one tensor at a time.
 
@@ -1292,6 +1400,11 @@ class MegatronNativeEngine(MegatronBaseEngine):
         """
         assert self.module is not None
         _mem_diag_note("weight_sync gather begin")
+        if not getattr(self, "_use_te", True) and self._is_moe:
+            # Local-spec (non-TE) MoE, possibly with Sonic-swapped experts: the stage plan
+            # below only knows TE names and per-expert Megatron weights, so export through
+            # a dedicated generator that emits ATOM/HF-fused expert tensors.
+            return _mem_diag_stream("weight_sync gather", self._export_local_fused()), None
         # Which gather to use and how to rename on the way out are one decision,
         # owned by the family. See ``model_specs`` for the three implementations.
         gen = self._spec.export_weights(
@@ -1483,6 +1596,28 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 f"DSv4 with CP={self._cp} needs one sequence per microbatch, got "
                 f"{len(ids_list)}; enable_dynamic_batch must stay False."
             )
+
+        if not getattr(self, "_use_te", True):
+            # Non-TE local attention (DotProductAttention) cannot consume a packed
+            # thd stream. Run each sequence as a plain sbhd [1, S] forward with
+            # packed_seq_params=None and concatenate the logits into the same
+            # [sum S_i, V] layout the packed path produces, so the per-row layout
+            # reconstruction downstream is unchanged. (CP=1 on this path.)
+            outs = []
+            layouts = []
+            off = 0
+            for ids in ids_list:
+                S = int(ids.numel())
+                inp = ids.view(1, S)
+                pos = torch.arange(S, device=ids.device, dtype=torch.long).view(1, S)
+                o = model(input_ids=inp, position_ids=pos, attention_mask=None,
+                          packed_seq_params=None)
+                o = o.reshape(-1, o.shape[-1])[:S]
+                outs.append(o)
+                layouts.append({"length": S, "local_start": off, "local_end": off + S,
+                                "chunk": S, "cp_layout": "contiguous"})
+                off += S
+            return torch.cat(outs, dim=0), layouts
 
         local_ids = []
         local_offsets = [0]

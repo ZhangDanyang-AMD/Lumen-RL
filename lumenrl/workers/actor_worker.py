@@ -1499,9 +1499,18 @@ class LumenActorWorker(BaseWorker):
         # bucket and needs no such floor.
         min_bucket_bytes = 0
         if is_atom:
-            min_bucket_bytes = max(
-                (self._sent_nbytes(p, keep_fp32) for _, p in params), default=0,
-            )
+            import collections.abc as _cabc
+            if isinstance(params, _cabc.Iterator):
+                # A one-shot generator (Megatron's EP-gathering exporter): pre-scanning it
+                # here would CONSUME it -- running every collective -- and leave the real
+                # stream empty, so the rollout would receive no weights at all. Use a floor
+                # that fits the largest single tensor (fused Qwen3-30B-A3B experts are
+                # ~805 MB, lm_head/embed ~622 MB); LUMENRL_ATOM_MIN_BUCKET_MB overrides.
+                min_bucket_bytes = int(float(os.environ.get("LUMENRL_ATOM_MIN_BUCKET_MB", "1024")) * 2**20)
+            else:
+                min_bucket_bytes = max(
+                    (self._sent_nbytes(p, keep_fp32) for _, p in params), default=0,
+                )
 
         # ATOM's receive loop needs the whole bucket for its largest tensor
         # and one mapping per cycle, so it keeps the verl protocol.

@@ -316,21 +316,22 @@ def hf_to_megatron(
     return m
 
 
-def non_expert_hf_to_megatron(hf: dict, d: GPTMoEDims) -> dict[str, torch.Tensor]:
-    """Global-named Megatron tensors for every NON-expert MoE param (TE spec).
+def non_expert_hf_to_megatron(hf: dict, d: GPTMoEDims, te: bool = True) -> dict[str, torch.Tensor]:
+    """Global-named Megatron tensors for every NON-expert MoE param.
 
-    Attention/embedding/output identical to the dense TE layout; the MoE pre-MLP
-    RMSNorm is emitted as the standalone ``pre_mlp_layernorm.weight`` and the
-    router as ``mlp.router.weight``.
+    ``te=True`` fuses the attention input RMSNorm into ``linear_qkv.layer_norm_weight``
+    (TE spec); ``te=False`` emits the standalone ``input_layernorm.weight`` (local spec).
+    The MoE pre-MLP RMSNorm is standalone (``pre_mlp_layernorm.weight``) in both.
     """
     m: dict[str, torch.Tensor] = {}
     m["embedding.word_embeddings.weight"] = hf["model.embed_tokens.weight"]
     m["decoder.final_layernorm.weight"] = hf["model.norm.weight"]
     m["output_layer.weight"] = hf["lm_head.weight"]
+    _in_ln = "self_attention.linear_qkv.layer_norm_weight" if te else "input_layernorm.weight"
     for i in range(d.num_layers):
         hp = f"model.layers.{i}."
         mp = f"decoder.layers.{i}."
-        m[mp + "self_attention.linear_qkv.layer_norm_weight"] = hf[hp + "input_layernorm.weight"]
+        m[mp + _in_ln] = hf[hp + "input_layernorm.weight"]
         m[mp + "self_attention.linear_qkv.weight"] = _hf_qkv_to_megatron(
             hf[hp + "self_attn.q_proj.weight"],
             hf[hp + "self_attn.k_proj.weight"],

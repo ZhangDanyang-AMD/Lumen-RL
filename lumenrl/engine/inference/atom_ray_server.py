@@ -437,6 +437,24 @@ class ATOMRayServer:
         )
         from lumenrl.engine.inference.bucketed_weight_transfer import check_bucket_version
 
+        # This actor may see every GPU on the node (RAY_EXPERIMENTAL_NOSET_*), so
+        # "device 0" is not necessarily this replica's GPU. Resolve the replica's
+        # own device index among the visible ones and use it for every IPC open /
+        # staging allocation; a wrong index fails in _new_shared_cuda with a HIP error.
+        _vis = [v for v in os.environ.get("HIP_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES", "")).split(",") if v.strip() != ""]
+        _ndev = torch.cuda.device_count()
+        _dev0 = 0
+        if _ndev > 1 and _vis:
+            try:
+                _dev0 = int(_vis[0])
+            except ValueError:
+                _dev0 = 0
+        if _dev0 >= _ndev:
+            _dev0 = 0
+        torch.cuda.set_device(_dev0)
+        logger.info("ATOM[%s] IPC sync: visible=%s device_count=%d -> using cuda:%d",
+                    os.environ.get("LUMEN_REPLICA_RANK", "?"), _vis, _ndev, _dev0)
+
         ctx = zmq.Context()
         socket = ctx.socket(zmq.REP)
         socket.setsockopt(zmq.LINGER, 0)
@@ -448,13 +466,41 @@ class ATOMRayServer:
         try:
             comm_metadata = socket.recv_pyobj()
             socket.send(b"")
-            ipc_buffer = rebuild_ipc_handle(comm_metadata, device_id=0)
+            _hdev = None
+            try:
+                _hdev = comm_metadata[1][6]
+            except Exception:
+                pass
+            logger.info(
+                "ATOM[%s] IPC open: handle_device=%s use_device=%s CUDA_VIS=%s HIP_VIS=%s ROCR_VIS=%s "
+                "cur=%s count=%d alloc_conf=%s",
+                os.environ.get("LUMEN_REPLICA_RANK", "?"), _hdev, _dev0,
+                os.environ.get("CUDA_VISIBLE_DEVICES"), os.environ.get("HIP_VISIBLE_DEVICES"),
+                os.environ.get("ROCR_VISIBLE_DEVICES"), torch.cuda.current_device(), torch.cuda.device_count(),
+                os.environ.get("PYTORCH_CUDA_ALLOC_CONF"),
+            )
+            import time as _t
+            _stagger = float(os.environ.get("LUMENRL_IPC_OPEN_STAGGER_S", "0") or 0)
+            if _stagger > 0:
+                _t.sleep(_stagger * int(os.environ.get("LUMEN_REPLICA_RANK", "0")))
+            try:
+                ipc_buffer = rebuild_ipc_handle(comm_metadata, device_id=_dev0)
+            except BaseException as _exc:
+                import traceback as _tb
+                try:
+                    with open(f"/shm/ipc_fail_{os.environ.get('LUMEN_REPLICA_RANK', 'x')}.txt", "w") as _fh:
+                        _fh.write("type=" + type(_exc).__name__ + chr(10))
+                        _fh.write("str=" + str(_exc) + chr(10))
+                        _fh.write(_tb.format_exc())
+                except Exception:
+                    pass
+                raise
             bucket_size = int(ipc_buffer.numel())
             num_gpus = int(self.engine_kwargs.get("tensor_parallel_size", 1) or 1) * int(
                 self.engine_kwargs.get("data_parallel_size", 1) or 1
             )
             per_gpu_buffers = {
-                gpu_idx: torch.empty(bucket_size, dtype=torch.uint8, device=f"cuda:{gpu_idx}")
+                gpu_idx: torch.empty(bucket_size, dtype=torch.uint8, device=f"cuda:{_dev0 + gpu_idx}")
                 for gpu_idx in range(num_gpus)
             }
             per_gpu_ipc_handles = {gpu_idx: reduce_tensor(buf) for gpu_idx, buf in per_gpu_buffers.items()}
@@ -475,7 +521,7 @@ class ATOMRayServer:
                 # direct-send buckets and normal buckets makes later buckets read
                 # stale bytes from the first large tensor.
                 direct_tensors = {
-                    name: rebuild_ipc_handle(meta["handle"], device_id=0)
+                    name: rebuild_ipc_handle(meta["handle"], device_id=_dev0)
                     for name, meta in raw_bucket_meta.items()
                     if meta.get("handle") is not None
                 }
@@ -495,7 +541,7 @@ class ATOMRayServer:
                     del per_gpu_ipc_handles
                     bucket_size = used_bytes
                     per_gpu_buffers = {
-                        gpu_idx: torch.empty(bucket_size, dtype=torch.uint8, device=f"cuda:{gpu_idx}")
+                        gpu_idx: torch.empty(bucket_size, dtype=torch.uint8, device=f"cuda:{_dev0 + gpu_idx}")
                         for gpu_idx in range(num_gpus)
                     }
                     per_gpu_ipc_handles = {gpu_idx: reduce_tensor(buf) for gpu_idx, buf in per_gpu_buffers.items()}
@@ -738,8 +784,11 @@ class ATOMReplicaManager:
             nccl_port = 29500 + r
             disable_custom_ar = os.environ.get("LUMENRL_DISABLE_CUSTOM_AR", "1" if atom_tp > 1 else "0")
             env_vars = {
+                # CUDA_VISIBLE_DEVICES only. Also setting HIP_VISIBLE_DEVICES to the same
+                # physical id double-filters on ROCm and makes hipIpcOpenMemHandle (the
+                # trainer->rollout weight-sync buffer open) crash for every replica whose
+                # GPU is not 0 (verified in an isolated two-process repro).
                 "CUDA_VISIBLE_DEVICES": gpu_ids_str,
-                "HIP_VISIBLE_DEVICES": gpu_ids_str,
                 "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
                 "RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES": "1",
                 "RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES": "1",

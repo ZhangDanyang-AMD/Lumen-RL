@@ -173,6 +173,22 @@ class BaseWorker(ABC):
             gpu_ids = ray.get_gpu_ids()
         except Exception:
             gpu_ids = []
+        # Report the GPU this worker ACTUALLY computes on. With
+        # RAY_EXPERIMENTAL_NOSET_* every worker sees all GPUs and setup_distributed
+        # pins it to cuda:local_rank, which need not equal Ray's *assigned* id; a
+        # rollout replica pinned to Ray's id would then sit on a different GPU than
+        # the trainer whose IPC weight buffer it must open (HIP error in
+        # _new_shared_cuda). The physical id is visible[current_device].
+        try:
+            import os
+            import torch
+            if torch.cuda.is_available() and torch.distributed.is_initialized():
+                dev = int(torch.cuda.current_device())
+                vis = [v for v in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if v.strip() != ""]
+                phys = vis[dev] if dev < len(vis) else str(dev)
+                gpu_ids = [phys]
+        except Exception:
+            pass
         return {
             "rank": self.rank,
             "node_id": ctx.get_node_id(),

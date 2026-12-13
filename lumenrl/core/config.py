@@ -191,6 +191,11 @@ class MegatronConfig:
     moe_mori_max_tokens_per_rank: Optional[int] = None
     moe_mori_kernel_type: Optional[str] = None
     moe_permute_fusion: bool = False
+    # ---- MXFP4 MoE experts (Sonic, PR#39) ----
+    mxfp4_moe_expert_recipe: Optional[str] = None   # None | bf16 | w4a16 | a4w4 | a8w4 | a8w4f
+    mxfp4_attn_linear_recipe: Optional[str] = None  # None | bf16 | a4w4
+    mxfp4_num_last_layers_bf16: int = 0
+    mxfp4_moe_mori_current_stream: bool = True
     # Distributed optimizer: shard FP32 master + Adam state across DP ranks.
     use_distributed_optimizer: bool = True
     # MILES numerical-alignment knobs for BF16 training.
