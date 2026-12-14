@@ -810,6 +810,7 @@ class ATOMReplicaManager:
                 "ATOM_USE_TORCH_RMSNORM",
                 "ATOM_FORCE_ATTN_TRITON",
                 "ATOM_USE_TRITON_MOE",
+                "AITER_FLYDSL_AOT_CACHE",
                 "ATOM_USE_TRITON_GEMM",
                 "VERL_ATOM_AGENT_LOG",
                 "VERL_MEMORY_AGENT_LOG",

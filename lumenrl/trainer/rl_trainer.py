@@ -599,8 +599,8 @@ class RLTrainer:
                     "layer_quant_config": {"*mlp.experts": "mxfp4"},
                     "exclude_layer": [f"model.layers.{i}.mlp.experts" for i in _keep],
                 }
-                # gfx95x defaults to the non-Triton MoE; the A4W4 experts live on the Triton path.
-                _os.environ["ATOM_USE_TRITON_MOE"] = "1"
+                # Fused AITER uses a dedicated dual-plane FlyDSL overlay for ResQ.
+                _os.environ.setdefault("ATOM_USE_TRITON_MOE", "1")
             engine_kwargs["lumenrl_mxfp4"] = mxfp4_cfg.to_json()
 
         extra = getattr(atom_cfg, "engine_kwargs", {}) or {}

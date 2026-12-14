@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Run against a private AITER overlay, never modify the host or stock image.
+# DATA_ROOT contains Lumen-RL/, models/, math500.jsonl and optional pydeps/.
+set -euo pipefail
+root=${DATA_ROOT:?set DATA_ROOT to the host data directory}
+image=${IMAGE:-xdai/lumen-rl-a4w4:v2}
+mode=${1:-check}
+case "$mode" in check|flydsl|triton|bf16|train) ;; *) exit 2 ;; esac
+base=/shm/Lumen-RL/examples/DAPO
+args=(-v "$root:/shm")
+if [[ $mode == flydsl || $mode == check || $mode == train ]]; then
+    overlay=$(mktemp -d "$root/dual.XXXXXXXX")
+    docker run --rm --user "$(id -u):$(id -g)" "${args[@]}" --entrypoint python "$image" "$base/build_flydsl_resq.py" "/shm/${overlay##*/}"
+    for file in fused_moe.py ops/flydsl/moe_kernels.py ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py; do
+        args+=(-v "$overlay/$file:/app/aiter-test/aiter/$file:ro")
+    done
+    args+=(-e AITER_FLYDSL_AOT_CACHE=0 -e ATOM_USE_TRITON_MOE=0)
+fi
+if [[ $mode == train ]]; then
+    # Dedicated 8-GPU EP8 host. Never remove a running container on relaunch.
+    if docker ps --format '{{.Names}}' | grep -Ex 'xdai-sm-warm|xdai_fullrl|xdai_dual_.*' >/dev/null; then
+        echo 'A rollout or training container is already active on this host' >&2
+        exit 1
+    fi
+    docker run -d --name "xdai_dual_rl_$(date +%s)" --network=host --ipc=host --ulimit memlock=-1:-1 \
+        --tmpfs /tmp:rw,size=32g --device=/dev/kfd --device=/dev/dri --group-add=109 --group-add=44 \
+        -e GPU_ARCHS=gfx950 -e HOME=/tmp -e AITER_JIT_DIR=/shm/aiter-jit-rl \
+        -e TORCH_EXTENSIONS_DIR=/shm/torch -e TRITON_CACHE_DIR=/shm/triton \
+        -e DATA_ROOT=/shm -e TRAIN_FILE=/shm/data/DAPO-Math-17k/data/dapo-math-17k.parquet \
+        -e WANDB_MODE=offline -e WANDB_DIR=/shm/wandb -e WANDB_SILENT=true \
+        -e HF_HOME=/shm/hfcache -e HF_HUB_OFFLINE=1 -e TOKENIZERS_PARALLELISM=false \
+        -e NCCL_TIMEOUT=7200 -e NCCL_CUMEM_ENABLE=0 -e HIP_FORCE_DEV_KERNARG=1 -e HSA_NO_SCRATCH_RECLAIM=1 \
+        -e CUDA_DEVICE_MAX_CONNECTIONS=1 -e RAY_DEDUP_LOGS=0 -e LUMENRL_FP32_MOE_ROUTER=0 \
+        -e RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES=1 -e RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES=1 \
+        -e RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 -e ATOM_DISABLE_VLLM_PLUGIN=1 -e TORCHDYNAMO_DISABLE=1 \
+        -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
+            export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
+            mkdir -p /shm/wandb
+            exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" > /shm/dual_rl_$(date +%s).log 2>&1'
+    exit
+fi
+args+=(--entrypoint python)
+if [[ $mode == check ]]; then
+    command=("$base/check_flydsl_resq.py")
+    args+=(-e MODEL=/shm/models/Qwen3-30B-A3B-Base)
+else
+    command=("$base/eval_flydsl_resq.py" "$mode" --out "/shm/m500_${mode}_$(date +%s).json")
+fi
+docker run --rm --name "xdai_dual_${mode}_${GPU:-0}" --device=/dev/kfd --device=/dev/dri --group-add=109 --group-add=44 \
+    --shm-size=32g -e HIP_VISIBLE_DEVICES="${GPU:-0}" -e HF_HUB_OFFLINE=1 -e GPU_ARCHS=gfx950 \
+    -e HOME=/tmp -e AITER_JIT_DIR=/shm/aiter-jit-rl \
+    -e PYTHONPATH="$base/atom_aiter_shim:/shm/Lumen-RL:/workspace/ATOM/atomrl:/app/aiter-test:/shm/pydeps" \
+    "${args[@]}" "$image" -u "${command[@]}"

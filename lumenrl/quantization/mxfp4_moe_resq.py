@@ -66,6 +66,19 @@ def install_atom_expert_resq(resq: bool = True) -> bool:
     fp4 = am.MoEActivationQuant.FP4
     am.MoEActivationQuant.from_model_config = staticmethod(lambda _a_quant_dtype: fp4)
 
+    from importlib import import_module
+
+    dual = getattr(import_module("aiter.fused_moe"), "LUMENRL_DUAL_PLANE", False)
+    if os.environ.get("ATOM_USE_TRITON_MOE") == "0":
+        if bool(dual) != resq:
+            raise RuntimeError("ATOM fused A4W4 ResQ requires the matching build_flydsl_resq.py overlay; "
+                               "use stock AITER only for plain A4W4")
+        if dual and os.environ.get("AITER_FLYDSL_AOT_CACHE") != "0":
+            raise RuntimeError("Set AITER_FLYDSL_AOT_CACHE=0 before starting ATOM with the ResQ overlay")
+        logger.info("ATOM AITER FlyDSL fused A4W4: dual-plane ResQ=%s", dual)
+        _ATOM_INSTALLED = True
+        return True
+
     orig = fmt.triton_kernel_fused_experts
 
     def triton_kernel_fused_experts_resq(
