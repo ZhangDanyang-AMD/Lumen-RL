@@ -9,11 +9,60 @@ import hashlib
 from pathlib import Path
 from textwrap import indent
 
+# Ping/pong hold the two A planes of one K tile. Both MFMA groups consume
+# the very same B SSA values; no second weight fetch or intermediate output.
+_FC1 = """for ki in range_constexpr(0, klen, tile_k):
+    k = body_k_base_idx + ki
+    gate_w, up_w = load_b_tile(k // b_byte_div)
+    plane_x_rsrc, plane_s_rsrc = x_rsrc, sx_rsrc
+    sa, sg, su = prefetch_ab_scale_tile(k // (pack_K * 128))
+    if const_expr(use_async_copy):
+        prefetch_x_to_lds(k, body_lds_x_pong)
+    else:
+        store_x_tile_to_lds(load_x_tile(k), body_lds_x_pong)
+    plane_x_rsrc, plane_s_rsrc = residual_x, residual_s
+    sr, _, _ = prefetch_ab_scale_tile(k // (pack_K * 128))
+    if const_expr(use_async_copy):
+        prefetch_x_to_lds(k, body_lds_x_ping)
+    else:
+        store_x_tile_to_lds(load_x_tile(k), body_lds_x_ping)
+    gpu.barrier()
+    main_a = prefetch_full_a_from_lds(body_lds_x_pong)
+    acc_gate, acc_up, _ = compute_tile(acc_gate, acc_up, gate_w, up_w, main_a, sa, sg, su)
+    residual_a = prefetch_full_a_from_lds(body_lds_x_ping)
+    acc_gate, acc_up, epilogue_pf = compute_tile(
+        acc_gate, acc_up, gate_w, up_w, residual_a, sr, sg, su,
+        prefetch_epilogue=(ki + tile_k == klen))
+    gpu.barrier()
+"""
+
+_FC2 = """if const_expr(r216_defer_tid):
+    emit_tid_lds_prologue()
+for ki in range_constexpr(0, inter_dim, tile_k):
+    k = fx.Index(ki)
+    w = load_b_tile(k // b_byte_div)
+    plane_x, plane_x_rsrc, plane_s_rsrc = arg_x, x_rsrc, sx_rsrc
+    sa, sb = prefetch_ab_scale_tile(k_base(ki), k_shift_bits(ki))
+    if const_expr(use_async_copy):
+        prefetch_x_to_lds(k, lds_base_cur)
+    else:
+        store_x_tile_to_lds(load_x_tile(k), lds_base_cur)
+    plane_x, plane_x_rsrc, plane_s_rsrc = residual_ptr, residual_x, residual_s
+    sr = load_a_scale_tile(k_base(ki), k_shift_bits(ki))
+    if const_expr(use_async_copy):
+        prefetch_x_to_lds(k, lds_base_nxt)
+    else:
+        store_x_tile_to_lds(load_x_tile(k), lds_base_nxt)
+    gpu.barrier()
+    acc, _ = compute_tile(acc, w, lds_base_cur, sa, sb)
+    acc, epilogue_pf = compute_tile(acc, w, lds_base_nxt, sr, sb,
+        prefetch_epilogue=(ki + tile_k == inter_dim))
+    gpu.barrier()
+"""
+
 
 def specialize(source, stage):
-    # Keep the image's exact pipelined K loop (including split B loads, LDS
-    # barriers and tails). Emit it twice into ONE FlyDSL kernel, with the
-    # accumulator live across planes. Only the second pass runs the epilogue.
+    # Retain the image's loaders, MFMA implementation and epilogues.
     start = source.index(
         "                def load_x(idx_i32):",
         source.index(f"def compile_mixed_moe_gemm{stage}_common("),
@@ -52,26 +101,26 @@ def specialize(source, stage):
         init,
     )
     accumulators = body[init:end]
-    body = body[:init] + body[end:]
+    prologue = ""
+    if stage == 1:
+        prologue = body[body.index("                c_tile_m_idx = tile_m") : init]
     # Loaders close over the current plane's resources at IR emission time.
     rows = "tokens_in" if stage == 1 else "fx.Index(i32_x_rows)"
     k = 2048 if stage == 1 else 768
-    header = f"""                for plane in range_constexpr(2):
-                    if const_expr(plane == 1):
-                        gpu.barrier()
-                    plane_bytes = {rows} * {k // 2}
-                    scale_bytes = (tokens_in * 8 + 32768) * {k // 32}
-                    plane_x = fx.recast_iter(fx.Uint8, arg_x) + fx.Int64(plane_bytes * plane)
-                    plane_s = fx.recast_iter(fx.Uint8, arg_scale_x) + fx.Int64(scale_bytes * plane)
-                    plane_x_rsrc = ptr_rsrc(plane_x, fx.Int32(plane_bytes))
-                    plane_s_rsrc = ptr_rsrc(plane_s, sx_nbytes_i32)
+    header = f"""                plane_bytes = {rows} * {k // 2}
+                scale_bytes = (tokens_in * 8 + 32768) * {k // 32}
+                residual_ptr = fx.recast_iter(fx.Uint8, arg_x) + fx.Int64(plane_bytes)
+                residual_scale = fx.recast_iter(fx.Uint8, arg_scale_x) + fx.Int64(scale_bytes)
+                residual_x = ptr_rsrc(residual_ptr, fx.Int32(plane_bytes))
+                residual_s = ptr_rsrc(residual_scale, sx_nbytes_i32)
 """
     return (
         source[:start]
         + loaders
         + accumulators
         + header
-        + indent(body, "    ")
+        + prologue
+        + indent(_FC1 if stage == 1 else _FC2, " " * 16)
         + source[stop:]
     )
 
@@ -116,6 +165,21 @@ def dispatch(src):
         a2, a2_scale = pack(a2.view(-1, inter_dim), sorted_ids, num_valid_ids, token_num, fc2=True)
         a2 = a2.view(token_num, topk, -1)
     elif isinstance(a2, tuple) and (""",
+    )
+    marker = "        _base_kn1 = flydsl_kernel_name(\n            1, _a_type, _w_type, _out_type, _tile_m, 128, 256"
+    assert src.count(marker) == 1
+    src = src.replace(
+        marker,
+        """        if _a_type == _w_type == 'fp4' and (model_dim, inter_dim) == (2048, 768):
+            # The paired K loop benefits from larger M tiles at 1K tokens,
+            # but decode needs M32 to avoid padding sparse expert routes.
+            if token == 1024:
+                _tile_m = 64
+            _tile_m = int(os.environ.get('RESQ_TILE_M', _tile_m))
+            if _tile_m not in (32, 64, 128):
+                raise ValueError('Unsupported RESQ_TILE_M')
+"""
+        + marker,
     )
     return src + "\nLUMENRL_DUAL_PLANE = True\n"
 

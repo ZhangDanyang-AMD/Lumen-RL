@@ -32,6 +32,32 @@ def weights(n, k):
     return w, s
 
 
+def check_packing():
+    from lumenrl.quantization.flydsl_resq import pack
+
+    # Randomize routing order, including padding slots inside the live tiles.
+    for m in (1, 17, 128, 257):
+        count = (8 * m + 31) // 32 * 32
+        pos = torch.randperm(count, device="cuda", dtype=torch.int32)
+        ids = (pos // 8) | ((pos % 8) << 24)
+        valid = torch.tensor([count], dtype=torch.int32, device="cuda")
+        for fc2 in (False, True):
+            rows, k = (m * 8, 768) if fc2 else (m, 2048)
+            x = torch.randn(rows, k, dtype=torch.bfloat16, device="cuda")
+
+            def planes(fuse, x=x, ids=ids, valid=valid, m=m, fc2=fc2, count=count):
+                p, s = pack(x, ids, valid, m, fc2=fc2, fuse=fuse)
+                p = p.view(torch.uint8).as_strided((2, p.numel()), (p.numel(), 1))
+                s = s.view(torch.uint8).as_strided(
+                    (2, count * s.shape[1]), (s.numel(), 1)
+                )
+                return p, s
+
+            ref, fused = planes("none"), planes("both")
+            assert all(torch.equal(a, b) for a, b in zip(ref, fused)), (m, fc2)
+    print("RESQ_PACK_BITWISE_OK", flush=True)
+
+
 def check_checkpoint(model):
     import json
     from pathlib import Path
@@ -98,23 +124,30 @@ if __name__ == "__main__":
 
     assert LUMENRL_DUAL_PLANE
     torch.manual_seed(42)
+    check_packing()
+    torch.manual_seed(42)
     w1, s1 = weights(1536, 2048)
     w2, s2 = weights(2048, 768)
-    for m in (1, 17, 128, 257, 1024):
+    bench = os.getenv("RESQ_BENCH") == "1"
+    for m in (1, 17, 64, 128, 257, 1024, 2048) if bench else (1, 17, 128, 257, 1024):
         x = torch.randn(m, 2048, device="cuda", dtype=torch.bfloat16)
         ids = torch.rand(m, 128, device="cuda").topk(8).indices.int()
         route = torch.randn(m, 8, device="cuda").softmax(-1)
-        y = fused_moe(
-            x,
-            w1,
-            w2,
-            route,
-            ids,
-            quant_type=aiter.QuantType.per_1x32,
-            quant_dtype_a=aiter.dtypes.fp4x2,
-            w1_scale=s1,
-            w2_scale=s2,
-        )
+
+        def run(x=x, route=route, ids=ids):
+            return fused_moe(
+                x,
+                w1,
+                w2,
+                route,
+                ids,
+                quant_type=aiter.QuantType.per_1x32,
+                quant_dtype_a=aiter.dtypes.fp4x2,
+                w1_scale=s1,
+                w2_scale=s2,
+            )
+
+        y = run()
         a, r = decode(x)
         z = (a + r).sum(1, keepdim=True) / 128 * (1 - 0.5 * (ids % 2))
         h = (
@@ -130,5 +163,29 @@ if __name__ == "__main__":
         err = (y.float() - ref).norm() / ref.expand_as(y).norm().clamp_min(1e-6)
         print("RESQ_CHECK", m, err.item(), flush=True)
         assert err < 0.035
+        if bench:
+            import statistics
+
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                captured = run()
+            for _ in range(10):
+                graph.replay()
+            times = []
+            for _ in range(7):
+                start, end = (
+                    torch.cuda.Event(enable_timing=True),
+                    torch.cuda.Event(enable_timing=True),
+                )
+                start.record()
+                for _ in range(50):
+                    graph.replay()
+                end.record()
+                end.synchronize()
+                times.append(start.elapsed_time(end) * 1000 / 50)
+            assert (captured.float() - ref).norm() / ref.expand_as(y).norm().clamp_min(
+                1e-6
+            ) < 0.035
+            print("RESQ_US", m, round(statistics.median(times), 2), flush=True)
     if os.getenv("MODEL"):
         check_checkpoint(os.environ["MODEL"])

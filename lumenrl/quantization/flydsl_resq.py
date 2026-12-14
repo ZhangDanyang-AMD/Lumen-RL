@@ -1,10 +1,74 @@
 """Dual-plane activation ABI for the gfx950 Qwen3 AITER mixed MoE kernels."""
 
+import os
+
 import torch
 import triton
 import triton.language as tl
 
-from .mxfp4_kernels import resq_quantize
+from .mxfp4_kernels import _e2m1_decode, _mxfp4_quant_op, resq_quantize
+
+# Sorted-row quantization saves a launch but amplifies padded work, especially
+# at FC1 where the eight routes share a payload. Opt in for comparisons.
+_FUSE = os.getenv("RESQ_FUSE", "none")
+if _FUSE not in ("none", "fc2", "both"):
+    raise ValueError("RESQ_FUSE must be none, fc2 or both")
+
+
+@triton.jit
+def _pack_sorted(
+    x,
+    ids,
+    valid,
+    payload,
+    dst,
+    tokens,
+    stride,
+    row_stride,
+    K: tl.constexpr,
+    FC2: tl.constexpr,
+    BM: tl.constexpr,
+    BK: tl.constexpr,
+):
+    base = tl.program_id(0) * BM
+    limit = tl.load(valid)
+    if base >= limit:
+        return
+    row = base + tl.arange(0, BM)[:, None]
+    code = tl.load(ids + row, mask=row < limit, other=-1)
+    token = code & 0xFFFFFF
+    route = (code >> 24) & 255
+    mask = (token < tokens) & (route < 8)
+    if FC2:
+        idx = token * 8 + route
+        rows = tokens * 8
+        write = mask
+    else:
+        # All routes need a scale; only slot zero owns the shared payload.
+        idx = token
+        rows = tokens
+        write = mask & (route == 0)
+    kb = tl.program_id(1) * BK
+    val = tl.load(
+        x + idx * row_stride + kb + tl.arange(0, BK)[None, :], mask=mask, other=0.0
+    ).to(tl.float32)
+    p, s = _mxfp4_quant_op(val, BK, BM, 32)
+    delta = (val - _e2m1_decode(p, s, BM, BK)).to(tl.bfloat16).to(tl.float32)
+    rp, rs = _mxfp4_quant_op(delta, BK, BM, 32)
+    out = payload + idx * (K // 2) + kb // 2 + tl.arange(0, BK // 2)[None, :]
+    tl.store(out, p, mask=write)
+    tl.store(out + rows * (K // 2), rp, mask=write)
+    col = kb // 32 + tl.arange(0, BK // 32)[None, :]
+    offset = (
+        row // 32 * K
+        + col // 8 * 256
+        + col % 4 * 64
+        + row % 16 * 4
+        + col % 8 // 4 * 2
+        + row % 32 // 16
+    )
+    tl.store(dst + offset, s)
+    tl.store(dst + stride + offset, rs)
 
 
 @triton.jit
@@ -40,7 +104,7 @@ def _route_scales(
         tl.store(dst + plane * stride + offset, scale)
 
 
-def pack(x, ids, valid, tokens, *, fc2):
+def pack(x, ids, valid, tokens, *, fc2, fuse=_FUSE):
     k = 768 if fc2 else 2048
     rows = tokens * (8 if fc2 else 1)
     if x.shape != (rows, k) or x.dtype != torch.bfloat16 or not ids.is_contiguous():
@@ -52,11 +116,31 @@ def pack(x, ids, valid, tokens, *, fc2):
     blocks = triton.cdiv(ids.numel(), 32)
     if blocks * 32 > capacity:
         raise ValueError("AITER MoE sort exceeds dual-plane capacity")
-    payload, scales = resq_quantize(x)
     routed = torch.empty((2, capacity, cols), device=x.device, dtype=torch.uint8)
-    _route_scales[(blocks, cols // 8)](
-        scales, ids, valid, routed, tokens, capacity * cols, cols, fc2, num_warps=1
-    )
+    if fuse == "both" or (fuse == "fc2" and fc2):
+        if x.stride(-1) != 1:
+            x = x.contiguous()
+        payload = torch.empty((2 * rows, k // 2), device=x.device, dtype=torch.uint8)
+        _pack_sorted[(blocks * 2, k // 256)](
+            x,
+            ids,
+            valid,
+            payload,
+            routed,
+            tokens,
+            capacity * cols,
+            x.stride(0),
+            k,
+            fc2,
+            16,
+            256,
+            num_warps=4,
+        )
+    else:
+        payload, scales = resq_quantize(x)
+        _route_scales[(blocks, cols // 8)](
+            scales, ids, valid, routed, tokens, capacity * cols, cols, fc2, num_warps=1
+        )
     # Views retain both planes. Never clone these before the kernel launch.
     return (
         payload[:rows].view(torch.float4_e2m1fn_x2),

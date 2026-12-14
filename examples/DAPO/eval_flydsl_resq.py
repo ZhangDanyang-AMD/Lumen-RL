@@ -26,7 +26,7 @@ def main():
     params = {
         "model": args.model,
         "gpu_memory_utilization": 0.85,
-        "enforce_eager": True,
+        "enforce_eager": os.getenv("RESQ_GRAPH") != "1",
         "trust_remote_code": True,
         "tensor_parallel_size": 1,
         "max_num_batched_tokens": 32768,
@@ -80,6 +80,8 @@ def main():
     ]
     report = {
         "backend": args.backend,
+        "eager": params["enforce_eager"],
+        "pack": os.getenv("RESQ_FUSE", "none"),
         "seconds": seconds,
         "tok_s": sum(o["tokens"] for o in results) / seconds,
     }
