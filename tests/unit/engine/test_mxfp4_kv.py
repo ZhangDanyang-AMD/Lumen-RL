@@ -54,3 +54,27 @@ def test_decode_matches_reference(ctx, hkv, h):
     got = kv.dense_decode(q, k_pages, v_pages, block_table, seq_lens, hkv, scale)
     snr = _snr(ref, got)
     assert snr > 30.0, f"ctx={ctx} hkv={hkv} SNR={snr:.1f} dB too low"
+
+
+@pytest.mark.parametrize("tq", [1, 17, 128, 259])
+@pytest.mark.parametrize("hkv,h", [(8, 32), (2, 8)])
+def test_prefill_causal_matches_reference(tq, hkv, h):
+    dev = "cuda"
+    torch.manual_seed(1)
+    scale = kv.HEAD_DIM ** -0.5
+    k = torch.randn(tq, hkv, kv.HEAD_DIM, dtype=torch.bfloat16, device=dev)
+    v = torch.randn(tq, hkv, kv.HEAD_DIM, dtype=torch.bfloat16, device=dev)
+    q = torch.randn(tq, h, kv.HEAD_DIM, dtype=torch.bfloat16, device=dev)
+    npages = (tq + kv.PAGE - 1) // kv.PAGE
+    k_pages = _alloc_pages(npages + 1, hkv, dev)
+    v_pages = _alloc_pages(npages + 1, hkv, dev)
+    phys = torch.arange(npages, device=dev, dtype=torch.int32) + 1
+    slot = (phys[:, None] * kv.PAGE + torch.arange(kv.PAGE, device=dev)).reshape(-1)[:tq]
+    kv.insert_kv(k, v, k_pages, v_pages, slot.to(torch.int64))
+    block_table = phys[None, :]
+    qsl = torch.tensor([0, tq], dtype=torch.int32, device=dev)
+    ctxlen = torch.zeros(1, dtype=torch.int32, device=dev)
+    got = kv.dense_prefill(q, k_pages, v_pages, block_table, qsl, ctxlen, hkv, scale)
+    ref = kv.ref_attention(q, k, v, scale, causal_offset=0)
+    snr = _snr(ref, got)
+    assert snr > 30.0, f"tq={tq} hkv={hkv} SNR={snr:.1f} dB too low"

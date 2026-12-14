@@ -127,6 +127,41 @@ def dense_decode(
 
 
 @torch.no_grad()
+def dense_prefill(
+    q: torch.Tensor,            # [total_q, num_heads, 128] bf16
+    k_pages: torch.Tensor,      # [pages, Hkv, 8704] uint8 (new tokens already inserted)
+    v_pages: torch.Tensor,
+    block_table: torch.Tensor,  # [num_seqs, max_blocks] int32
+    query_start_loc: torch.Tensor,  # [num_seqs+1] int32 cu_seqlens of q
+    context_lens: torch.Tensor, # [num_seqs] int32 prefix length before this chunk
+    num_kv_heads: int,
+    scale: float,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Causal full attention over the MXFP4 KV for a prefill chunk.
+
+    Each query token attends tokens ``0..context_lens[s] + local_pos``; the
+    per-row context length bounds ``pa_decode`` at token granularity, so the
+    causal mask (incl. a mid-page tail) is exact without a mask tensor.
+    """
+    from atom.model_ops.minimax_m3.sparse_attn_mxfp4 import sparse_pa_mxfp4
+
+    dev = q.device
+    starts = query_start_loc.to(torch.int64)
+    nseq = starts.numel() - 1
+    counts = starts[1:] - starts[:-1]
+    seq_of = torch.repeat_interleave(torch.arange(nseq, device=dev), counts)   # [total_q]
+    local = torch.arange(q.shape[0], device=dev) - starts[seq_of]
+    row_ctx = (context_lens.to(torch.int64)[seq_of] + local + 1).to(torch.int32)  # [total_q]
+    # Per query row: its sequence's pages, clamped past its live length.
+    bt = block_table[seq_of]                                      # [total_q, max_blocks]
+    sparse_bt, sparse_ctx = _dense_block_table(bt, row_ctx, num_kv_heads)
+    qf = q.to(torch.float8_e4m3fn).contiguous()
+    return sparse_pa_mxfp4(qf, k_pages, v_pages, sparse_bt, sparse_ctx,
+                           num_kv_heads, scale, q.dtype, planned=False, out=out)
+
+
+@torch.no_grad()
 def ref_attention(
     q: torch.Tensor,            # [S, H, 128] bf16
     k: torch.Tensor,            # [T, Hkv, 128] bf16
