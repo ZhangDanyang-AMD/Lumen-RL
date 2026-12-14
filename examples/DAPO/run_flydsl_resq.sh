@@ -33,12 +33,19 @@ if [[ $mode == train ]]; then
         -e CUDA_DEVICE_MAX_CONNECTIONS=1 -e RAY_DEDUP_LOGS=0 -e LUMENRL_FP32_MOE_ROUTER=0 \
         -e RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES=1 -e RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES=1 \
         -e RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 -e ATOM_DISABLE_VLLM_PLUGIN=1 -e TORCHDYNAMO_DISABLE=1 \
+        -e LUMENRL_LOCAL_VARLEN="${LUMENRL_LOCAL_VARLEN:-0}" -e ACTOR_BUDGET="${ACTOR_BUDGET:-8192}" \
         -e RESQ_GRAPH="${RESQ_GRAPH:-0}" -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
             export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
             mkdir -p /shm/wandb
             eager=true
             if [[ $RESQ_GRAPH == 1 ]]; then eager=false; fi
-            exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" "policy.generation.vllm_cfg.enforce_eager=$eager" > /shm/dual_rl_$(date +%s).log 2>&1'
+            packed=()
+            if [[ $LUMENRL_LOCAL_VARLEN == 1 ]]; then
+                packed=(policy.training.megatron_cfg.enable_dynamic_batch=true
+                        policy.training.megatron_cfg.use_packed_sequences=true
+                        "policy.training.megatron_cfg.max_tokens_per_gpu=$ACTOR_BUDGET")
+            fi
+            exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" "policy.generation.vllm_cfg.enforce_eager=$eager" "${packed[@]}" > /shm/dual_rl_$(date +%s).log 2>&1'
     exit
 fi
 args+=(--entrypoint python -e RESQ_GRAPH)

@@ -637,6 +637,14 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 raise RuntimeError(f"Native(TE) load missing keys: {real_missing[:6]} ...")
             del meg_state
             self.module = model.cuda()
+            self._local_varlen = False
+            if not self._use_te and os.getenv('LUMENRL_LOCAL_VARLEN') == '1':
+                from lumenrl.engine.training.local_varlen import install_local_varlen
+                if cp != 1 or tp != 1 or pp != 1 or hf.get('model_type') != 'qwen3_moe':
+                    raise ValueError('LUMENRL_LOCAL_VARLEN requires Qwen3 MoE TP=PP=CP=1')
+                install_local_varlen(self.module)
+                self._local_varlen = True
+                logger.info('Local Qwen3 attention: AITER causal THD, token budget=%s', self._max_tokens_per_gpu)
         self._tfcfg = tfcfg
 
         # ---- MXFP4 MoE experts (Sonic) ----
@@ -1598,7 +1606,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 f"{len(ids_list)}; enable_dynamic_batch must stay False."
             )
 
-        if not getattr(self, "_use_te", True):
+        if not getattr(self, "_use_te", True) and not getattr(self, '_local_varlen', False):
             # Non-TE local attention (DotProductAttention) cannot consume a packed
             # thd stream. Run each sequence as a plain sbhd [1, S] forward with
             # packed_seq_params=None and concatenate the logits into the same
@@ -2040,17 +2048,22 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 # total. Real sequences index via their (unpadded) layouts.
                 lt = output_tensor.logits if hasattr(output_tensor, "logits") else output_tensor
                 logits = lt.reshape(-1, lt.shape[-1]).float() / temperature
+                # One SplitBackward concatenates row gradients instead of allocating
+                # a full [T,V] zero gradient per SliceBackward in the packed bin.
+                row_logits = None
+                if getattr(self, '_local_varlen', False) and len(layouts) > 1:
+                    sizes = [layout['length'] for layout in layouts]
+                    row_logits = logits.split([*sizes, logits.size(0) - sum(sizes)], dim=0)
                 bin_loss = None
                 agg = {"loss": 0.0, "n": 0, "ppo_kl_sum": 0.0, "ppo_kl_tok": 0.0,
                        "rc_kl_sum": 0.0, "rc_kl_tok": 0.0}
                 for k, (r, start, _L) in enumerate(mb["rows"]):
-                    token_lp, _ = self._cp_row_logprob_entropy(
-                        logits,
-                        mb["ids_list"][k],
-                        layouts[k],
-                        training=True,
-                        want_entropy=False,
-                    )
+                    if row_logits is not None:
+                        token_lp = self._token_logprob_train(row_logits[k][:-1], mb['ids_list'][k][1:])
+                    else:
+                        token_lp, _ = self._cp_row_logprob_entropy(
+                            logits, mb['ids_list'][k], layouts[k], training=True, want_entropy=False,
+                        )
                     token_lp = token_lp.view(1, -1)
                     loss, stats = self._row_policy_loss(
                         t,
