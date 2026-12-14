@@ -809,6 +809,8 @@ class ATOMReplicaManager:
                 "ATOM_LOG_LEVEL",
                 "ATOM_USE_TORCH_RMSNORM",
                 "ATOM_FORCE_ATTN_TRITON",
+                "ATOM_USE_TRITON_MOE",
+                "ATOM_USE_TRITON_GEMM",
                 "VERL_ATOM_AGENT_LOG",
                 "VERL_MEMORY_AGENT_LOG",
             ):

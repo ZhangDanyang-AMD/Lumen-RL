@@ -255,6 +255,7 @@ class LumenActorWorker(BaseWorker):
                 "mxfp4_moe_expert_recipe": meg_cfg.get("mxfp4_moe_expert_recipe", None),
                 "mxfp4_attn_linear_recipe": meg_cfg.get("mxfp4_attn_linear_recipe", None),
                 "mxfp4_num_last_layers_bf16": meg_cfg.get("mxfp4_num_last_layers_bf16", 0),
+                "mxfp4_moe_resq": bool(meg_cfg.get("mxfp4_moe_resq", False)),
                 "mxfp4_moe_mori_current_stream": meg_cfg.get("mxfp4_moe_mori_current_stream", True),
                 # Single R3 key (see lumenrl/workers/actor_worker.py).
                 "moe_enable_routing_replay": bool(

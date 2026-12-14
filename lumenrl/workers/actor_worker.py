@@ -321,6 +321,14 @@ class LumenActorWorker(BaseWorker):
                 "moe_mori_max_tokens_per_rank": meg_cfg.get("moe_mori_max_tokens_per_rank"),
                 "moe_mori_kernel_type": meg_cfg.get("moe_mori_kernel_type"),
                 "moe_permute_fusion": meg_cfg.get("moe_permute_fusion", False),
+                # MXFP4 MoE training (Sonic A4W4 experts, +ResQ, bf16 tail, attention ResQ). These MUST be
+                # forwarded here: this is the builder the Ray controller path uses, and an engine that never
+                # receives them silently trains in BF16 while the run is labelled MXFP4.
+                "mxfp4_moe_expert_recipe": meg_cfg.get("mxfp4_moe_expert_recipe", None),
+                "mxfp4_attn_linear_recipe": meg_cfg.get("mxfp4_attn_linear_recipe", None),
+                "mxfp4_num_last_layers_bf16": meg_cfg.get("mxfp4_num_last_layers_bf16", 0),
+                "mxfp4_moe_resq": bool(meg_cfg.get("mxfp4_moe_resq", False)),
+                "mxfp4_moe_mori_current_stream": meg_cfg.get("mxfp4_moe_mori_current_stream", True),
                 # One key: the Megatron TransformerConfig field name, which is
                 # what all three engines read. ``r3_enabled`` was an alias.
                 "moe_enable_routing_replay": r3_enabled,

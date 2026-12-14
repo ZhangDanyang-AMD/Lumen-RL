@@ -579,8 +579,28 @@ class RLTrainer:
             engine_kwargs["online_quant_config"] = quant_cfg
         mxfp4_cfg = MXFP4Config.from_config(self.config.quantization)
         if mxfp4_cfg.rollout:
-            if quant_cfg:
+            if quant_cfg and not mxfp4_cfg.moe_experts:
                 raise ValueError("quantization.rollout.precision=mxfp4 excludes atom_cfg.online_quant_config")
+            if mxfp4_cfg.moe_experts:
+                # Routed experts A4W4 on ATOM: online-quantize ONLY the fused experts (ATOM
+                # re-quantizes them after every weight sync with the same dynamic_mxfp4_quant the
+                # trainer's Sonic packs use). The router, attention and every other dense linear
+                # stay bf16 parameters here -- the lumenrl runner puts attention on ResQ and the
+                # router is never quantized. The bf16 keep-out layers keep bf16 experts too.
+                import json as _json
+                import os as _os
+
+                _hf = _json.load(open(_os.path.join(str(model_name), "config.json")))
+                _nl = int(_hf["num_hidden_layers"])
+                _keep = list(range(0, mxfp4_cfg.num_first_layers_in_bf16)) + list(
+                    range(_nl - mxfp4_cfg.num_last_layers_in_bf16, _nl)
+                )
+                engine_kwargs["online_quant_config"] = {
+                    "layer_quant_config": {"*mlp.experts": "mxfp4"},
+                    "exclude_layer": [f"model.layers.{i}.mlp.experts" for i in _keep],
+                }
+                # gfx95x defaults to the non-Triton MoE; the A4W4 experts live on the Triton path.
+                _os.environ["ATOM_USE_TRITON_MOE"] = "1"
             engine_kwargs["lumenrl_mxfp4"] = mxfp4_cfg.to_json()
 
         extra = getattr(atom_cfg, "engine_kwargs", {}) or {}

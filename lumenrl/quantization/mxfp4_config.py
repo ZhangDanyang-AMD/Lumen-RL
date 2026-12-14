@@ -30,6 +30,7 @@ class MXFP4Config:
     resq: str = "none"
     num_first_layers_in_bf16: int = 0
     num_last_layers_in_bf16: int = 0
+    moe_experts: bool = False
 
     def __post_init__(self) -> None:
         if self.resq not in RESQ_MODES:
@@ -53,6 +54,7 @@ class MXFP4Config:
             resq=str(_get(rollout, "mxfp4_resq", "none") or "none").lower(),
             num_first_layers_in_bf16=keep_out("num_first_layers_in_bf16"),
             num_last_layers_in_bf16=keep_out("num_last_layers_in_bf16"),
+            moe_experts=bool(_get(rollout, "mxfp4_moe_experts", False)),
         )
 
     def is_quantized_layer(self, idx: int, num_layers: int) -> bool:

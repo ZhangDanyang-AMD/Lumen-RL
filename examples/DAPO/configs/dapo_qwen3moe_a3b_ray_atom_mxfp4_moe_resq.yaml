@@ -1,0 +1,173 @@
+# MoEResQ-aligned MXFP4 RL on Qwen3-30B-A3B (Megatron actor + ATOM rollout), same recipe on both sides:
+#
+#   part               training            rollout (ATOM)
+#   routed experts     A4W4 + ResQ         A4W4 + ResQ      (FC1 and FC2)
+#   attn qkv / proj    A4W4 + ResQ         A4W4 + ResQ
+#   router             bf16                bf16
+#   last 4 layers      bf16                bf16
+#
+# ResQ: Y = Q(X)Q(W)^T + Q(X - dQ(Q(X)))Q(W)^T, applied symmetrically (arXiv 2611.04376: applying the
+# correction on only one side leaves routing mismatch at the naive-FP4 level). Wgrad is bf16.
+# Full reward-driven MoE MXFP4 RL: Megatron-native EP1 training (a4w4 Sonic experts,
+# last 4 layers bf16, bf16 Wgrad) + ATOM rollout with per_1x32 MXFP4 experts (operator/
+# precision aligned to training) + R3 routing replay. EP1 so the fused experts are
+# unsharded and ATOM's MoE weight sync (require_unsharded_experts) accepts them.
+
+cluster:
+  num_nodes: 1
+  gpus_per_node: 8
+
+controller:
+  ray:
+    enabled: true
+    fuse_actor_ref: false
+    actor:
+      num_workers: 8
+      dispatch_mode: dp_compute_proto
+
+policy:
+  model_name: "${oc.env:DATA_ROOT}/models/Qwen3-30B-A3B-Base"
+  training_backend: megatron_native
+  generation_backend: atom
+  max_total_sequence_length: 1536
+  max_response_length: 1024
+  train_global_batch_size: 64            # 8 prompts x 8 generations
+  gen_batch_size: 16
+  train_micro_batch_size: 1
+  max_token_len_per_gpu: 1536
+  learning_rate: 1.0e-6
+  lr_warmup_steps: 0
+  weight_decay: 0.1
+  max_grad_norm: 1.0
+  lr_decay_style: constant
+  training:
+    optimizer_dtype: bf16
+    megatron_cfg:
+      use_distributed_optimizer: true
+      grad_reduce_in_fp32: false
+      tensor_model_parallel_size: 1
+      pipeline_model_parallel_size: 1
+      context_parallel_size: 1
+      expert_model_parallel_size: 8
+      sequence_parallel: false
+      moe_grouped_gemm: false
+      moe_token_dispatcher_type: alltoall
+      moe_aux_loss_coeff: 0.0
+      moe_router_dtype: null
+      log_probs_chunk_size: 1024
+      enable_dynamic_batch: false
+      use_packed_sequences: false
+      max_tokens_per_gpu: 1536
+      # --- our MXFP4 recipe (training) ---
+      mxfp4_moe_expert_recipe: a4w4
+      mxfp4_moe_resq: true               # ResQ on the Sonic experts (FC1+FC2), same math as the rollout
+      mxfp4_attn_linear_recipe: a4w4     # qkv/proj via the dense MXFP4Linear (ResQ), TE-fused and local spec
+      mxfp4_num_last_layers_bf16: 4
+      mxfp4_moe_mori_current_stream: true
+    fsdp_cfg:
+      param_offload: false
+      optimizer_offload: false
+  generation:
+    atom_cfg:
+      transport: ray_http
+      tensor_parallel_size: 1
+      kv_cache_dtype: bf16
+      gpu_memory_utilization: 0.65
+      enable_prefix_caching: false
+      online_quant_config: {}
+    vllm_cfg:
+      transport: ray_http
+      ray_http_start_server: false
+      gpu_memory_utilization: 0.65
+      max_model_len: 1536
+      dtype: bfloat16
+      enforce_eager: true
+      enable_chunked_prefill: true
+      max_num_batched_tokens: 2048
+      max_num_seqs: 8
+      quantization: ""
+      calculate_log_probs: true
+      enable_sleep_mode: true
+      sleep_level: 2
+      update_weights_bucket_megabytes: 1024
+      use_shm: true
+      temperature: 1.0
+      top_p: 1.0
+      top_k: -1
+
+moe:
+  # R3 is not supported with ATOM yet. The aligned-a4w4 rollout (same per_1x32 MXFP4
+  # experts as training) keeps rollout/training routing decisions matched by construction,
+  # so flips are minimal without R3; residual mismatch is absorbed by token-level IS below.
+  r3:
+    enabled: false
+    rollout_replay: false
+    print_train_rollout_mismatch: true
+
+algorithm:
+  name: dapo
+  adv_estimator: grpo
+  use_kl_in_reward: false
+  loss_agg_mode: token-mean
+  dapo:
+    num_generations: 8
+    kl_coeff: 0.0
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28
+    clip_ratio_c: 10.0
+    dynamic_sampling: true
+    token_level_pg: true
+    overlong_reward_shaping: true
+    max_resp_len: 1024
+    filter_groups:
+      enable: true
+      metric: acc
+      max_num_gen_batches: 10
+    overlong_buffer:
+      enable: true
+      len: 512
+      penalty_factor: 1.0
+      log: false
+
+quantization:
+  rollout:
+    precision: mxfp4
+    mxfp4_resq: act                       # ResQ on dense qkv/proj (MXFP4ModelRunner) AND on the experts
+    mxfp4_moe_experts: true               # routed experts A4W4 on ATOM (online MXFP4 weights + A4 activations + ResQ)
+    num_last_layers_in_bf16: 4
+  training:
+    fp8: null
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    rollout_is_batch_normalize: false
+
+reward:
+  type: function
+  function: lumenrl.rewards.math_reward.dapo_math_reward
+  dataset: "${oc.env:TRAIN_FILE}"
+  shuffle: true
+  shuffle_seed: 10086
+
+val_dataset: ""
+val_steps: 0
+val_batch_size: 0
+eval:
+  enabled: false
+  num_samples: 0
+
+checkpointing:
+  checkpoint_dir: ""
+  save_steps: 100000
+  save_total_limit: 0
+  resume: false
+
+logger:
+  wandb_enabled: true
+  log_interval: 1
+  wandb:
+    project: moe-mxfp4-rl
+    name: qwen3-30b-a3b-moeresq-a4w4-atom
+
+num_training_steps: 1000
+seed: 10086

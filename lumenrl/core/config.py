@@ -195,6 +195,7 @@ class MegatronConfig:
     mxfp4_moe_expert_recipe: Optional[str] = None   # None | bf16 | w4a16 | a4w4 | a8w4 | a8w4f
     mxfp4_attn_linear_recipe: Optional[str] = None  # None | bf16 | a4w4
     mxfp4_num_last_layers_bf16: int = 0
+    mxfp4_moe_resq: bool = False   # MoEResQ: residual-corrected A4W4 on the experts (FC1+FC2)
     mxfp4_moe_mori_current_stream: bool = True
     # Distributed optimizer: shard FP32 master + Adam state across DP ranks.
     use_distributed_optimizer: bool = True
@@ -599,6 +600,10 @@ class RolloutQuantConfig:
     # precision=mxfp4 (ATOM only): W1x32/A1x32 MXFP4 GEMMs. "act" adds the ResQ
     # activation residual Q(x - dQ(Q(x))) @ W through a second FP4 pass.
     mxfp4_resq: str = "none"  # "none" | "act"
+    # precision=mxfp4 on a MoE model: also run the routed experts A4W4 on ATOM (online MXFP4
+    # weights + MXFP4 activations; ResQ on both FC1/FC2 when mxfp4_resq="act"). The router and
+    # the bf16 keep-out layers are never quantized.
+    mxfp4_moe_experts: bool = False
 
 
 @dataclass

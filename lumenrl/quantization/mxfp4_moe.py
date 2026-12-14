@@ -101,6 +101,7 @@ def apply_mxfp4_moe_training(
     attn_linear_recipe: str | None = None,
     num_last_layers_bf16: int = 0,
     mori_current_stream: bool = True,
+    moe_resq: bool = False,
 ) -> int:
     """Swap Megatron ``MoELayer.experts`` for Sonic MXFP4 experts; return count swapped.
 
@@ -117,6 +118,12 @@ def apply_mxfp4_moe_training(
             f"expert_recipe={recipe!r} is not one of {SONIC_EXPERT_RECIPES}"
         )
     _apply_sonic_env_defaults()
+    if moe_resq and recipe == "a4w4":
+        # MoEResQ recipe: the SAME residual-corrected A4W4 on the experts that the rollout runs
+        # (FC1 and FC2), so training and rollout evaluate one function and route identically.
+        from lumenrl.quantization.mxfp4_moe_resq import install_sonic_expert_resq
+
+        install_sonic_expert_resq()
 
     from lumen.modules.sonic_moe import replace_megatron_moe_experts
 
@@ -170,6 +177,7 @@ def apply_mxfp4_moe_training(
 
 _LOCAL_LINEARS = ("ColumnParallelLinear", "RowParallelLinear")
 _TE_LINEARS = ("TELayerNormColumnParallelLinear", "TERowParallelLinear")
+_ATTN_WRAPPABLE = _TE_LINEARS + _LOCAL_LINEARS
 
 
 def _install_attn_linears(model: nn.Module, recipe: str) -> int:
@@ -187,7 +195,10 @@ def _install_attn_linears(model: nn.Module, recipe: str) -> int:
         for name in ("linear_qkv", "linear_proj")
     })
     logger.info("MXFP4 MoE: attention linear types (layer 0): %s", kinds)
-    if any(k in _TE_LINEARS for k in kinds):
+    # TE-fused AND local-spec linears both go through the dense chain's MXFP4Linear (ResQ), so the
+    # actor's attention matches the rollout's MXFP4ModelRunner. (PR#39's local-spec installer is a
+    # plain a4w4 without ResQ.)
+    if any(k in _ATTN_WRAPPABLE for k in kinds):
         return _install_te_mxfp4_attention(model)
     try:
         from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
@@ -239,8 +250,10 @@ def _install_te_mxfp4_attention(model: nn.Module) -> int:
     def _wrap(lin: nn.Module, with_norm: bool) -> bool:
         if lin is None or getattr(lin, "_lumen_te_mxfp4", False):
             return False
-        if type(lin).__name__ not in _TE_LINEARS:
+        if type(lin).__name__ not in _ATTN_WRAPPABLE:
             return False
+        # Only the TE-fused qkv carries the input RMSNorm inside the linear; in the local spec the
+        # norm is a separate module that already ran.
         ln_w = getattr(lin, "layer_norm_weight", None) if with_norm else None
         eps = float(getattr(lin, "eps", 1e-5) or 1e-5)
         if kind == "dense":

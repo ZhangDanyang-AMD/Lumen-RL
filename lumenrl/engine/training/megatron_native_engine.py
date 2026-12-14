@@ -657,6 +657,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     expert_recipe=_mxfp4_recipe,
                     attn_linear_recipe=(str(ec.get("mxfp4_attn_linear_recipe") or "") or None),
                     num_last_layers_bf16=int(ec.get("mxfp4_num_last_layers_bf16") or 0),
+                    moe_resq=bool(ec.get("mxfp4_moe_resq", False)),
                     mori_current_stream=bool(ec.get("mxfp4_moe_mori_current_stream", True)),
                 )
                 self._mxfp4_moe_recipe = _mxfp4_recipe
