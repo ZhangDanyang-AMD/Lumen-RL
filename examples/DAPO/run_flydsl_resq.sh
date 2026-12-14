@@ -14,7 +14,7 @@ if [[ $mode == flydsl || $mode == check || $mode == train ]]; then
     for file in fused_moe.py ops/flydsl/moe_kernels.py ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py; do
         args+=(-v "$overlay/$file:/app/aiter-test/aiter/$file:ro")
     done
-    args+=(-e AITER_FLYDSL_AOT_CACHE=0 -e ATOM_USE_TRITON_MOE=0)
+    args+=(-e AITER_FLYDSL_AOT_CACHE=0 -e ATOM_USE_TRITON_MOE=0 -e RESQ_TILE_M -e RESQ_FUSE -e RESQ_BENCH)
 fi
 if [[ $mode == train ]]; then
     # Dedicated 8-GPU EP8 host. Never remove a running container on relaunch.
@@ -33,18 +33,20 @@ if [[ $mode == train ]]; then
         -e CUDA_DEVICE_MAX_CONNECTIONS=1 -e RAY_DEDUP_LOGS=0 -e LUMENRL_FP32_MOE_ROUTER=0 \
         -e RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES=1 -e RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES=1 \
         -e RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 -e ATOM_DISABLE_VLLM_PLUGIN=1 -e TORCHDYNAMO_DISABLE=1 \
-        -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
+        -e RESQ_GRAPH="${RESQ_GRAPH:-0}" -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
             export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
             mkdir -p /shm/wandb
-            exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" > /shm/dual_rl_$(date +%s).log 2>&1'
+            eager=true
+            if [[ $RESQ_GRAPH == 1 ]]; then eager=false; fi
+            exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" "policy.generation.vllm_cfg.enforce_eager=$eager" > /shm/dual_rl_$(date +%s).log 2>&1'
     exit
 fi
-args+=(--entrypoint python)
+args+=(--entrypoint python -e RESQ_GRAPH)
 if [[ $mode == check ]]; then
     command=("$base/check_flydsl_resq.py")
     args+=(-e MODEL=/shm/models/Qwen3-30B-A3B-Base)
 else
-    command=("$base/eval_flydsl_resq.py" "$mode" --out "/shm/m500_${mode}_$(date +%s).json")
+    command=("$base/eval_flydsl_resq.py" "$mode" --out "/shm/m500_${mode}_${GPU:-0}_$(date +%s).json")
 fi
 docker run --rm --name "xdai_dual_${mode}_${GPU:-0}" --device=/dev/kfd --device=/dev/dri --group-add=109 --group-add=44 \
     --shm-size=32g -e HIP_VISIBLE_DEVICES="${GPU:-0}" -e HF_HUB_OFFLINE=1 -e GPU_ARCHS=gfx950 \

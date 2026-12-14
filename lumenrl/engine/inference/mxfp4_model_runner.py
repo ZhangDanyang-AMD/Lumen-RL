@@ -34,7 +34,7 @@ def _is_moe_router(name: str) -> bool:
     Expert selection is a discrete top-k, so FP4 error in the router logits flips experts and shows
     up as train/rollout routing mismatch (MoEResQ, arXiv 2611.04376 keeps routers in BF16).
     """
-    return name.endswith(".mlp.gate") or name.endswith(".mlp.gate.weight")
+    return name.endswith((".mlp.gate", ".mlp.gate.weight"))
 
 
 class MXFP4ModelRunner(RLHFModelRunner):
@@ -52,9 +52,13 @@ class MXFP4ModelRunner(RLHFModelRunner):
         names = [n for n, m in model.named_modules() if isinstance(m, LinearBase) and layer_index(n) is not None]
         num_layers = 1 + max(layer_index(n) for n in names)
         self._mxfp4_linears = []
+        self._flydsl_experts = {}
         n_router_skipped = 0
         for name, mod in model.named_modules():
             idx = layer_index(name)
+            if (cfg.moe_experts and cfg.resq == 'act' and os.getenv('ATOM_USE_TRITON_MOE') == '0'
+                    and name.endswith('.mlp.experts') and idx is not None and cfg.is_quantized_layer(idx, num_layers)):
+                self._flydsl_experts[name] = mod
             if not isinstance(mod, LinearBase) or idx is None or not cfg.is_quantized_layer(idx, num_layers):
                 continue
             if _is_moe_router(name):
@@ -73,6 +77,64 @@ class MXFP4ModelRunner(RLHFModelRunner):
             self.label, len(self._mxfp4_linears), cfg.resq, num_layers, n_router_skipped, cfg.moe_experts,
         )
         return model
+
+    def _unreloadable_params(self):
+        # Only these four buffers have a BF16 -> packed in-place writer below.
+        handled = {
+            f"{prefix}.{field}"
+            for prefix in getattr(self, "_flydsl_experts", {})
+            for field in (
+                "w13_weight",
+                "w2_weight",
+                "w13_weight_scale",
+                "w2_weight_scale",
+            )
+        }
+        return [name for name in super()._unreloadable_params() if name not in handled]
+
+    def _apply_fused_expert_weight(self, name, tensor, param_to_module):
+        prefix, _, leaf = name.rpartition(".")
+        module = self._flydsl_experts.get(prefix)
+        if module is None:
+            return super()._apply_fused_expert_weight(name, tensor, param_to_module)
+        from aiter import QuantType, dtypes
+        from aiter.ops.shuffle import moe_shuffle_scale, moe_shuffle_weight
+        from atom.quantization.quark.utils import quant_weight_online
+
+        gate = leaf == "gate_up_proj"
+        shape = (128, 1536, 2048) if gate else (128, 2048, 768)
+        if (
+            leaf not in ("gate_up_proj", "down_proj")
+            or tensor.shape != shape
+            or tensor.dtype != torch.bfloat16
+        ):
+            raise ValueError(
+                f"Expected full BF16 expert projection, got {name}: {tensor.shape} {tensor.dtype}"
+            )
+        field = "w13_weight" if gate else "w2_weight"
+        weight, scale = getattr(module, field), getattr(module, field + "_scale")
+        q, s = quant_weight_online(
+            tensor.to(self.device).reshape(-1, shape[-1]).contiguous(),
+            online_quant_type=QuantType.per_1x32,
+            online_quant_dtype=dtypes.fp4x2,
+        )
+        opts = {"is_guinterleave": module.quant_method.is_guinterleave, "gate_up": gate}
+        q = moe_shuffle_weight(q.view(*shape[:2], -1), experts_cnt=128, **opts)
+        s = moe_shuffle_scale(s.view(-1, shape[-1] // 32), 128, **opts)
+        # Keep captured addresses, including the E8M0 scales. Never cast FP4 bytes.
+        for dst, src in ((weight, q), (scale, s)):
+            if (
+                dst.nbytes != src.nbytes
+                or dst.element_size() != 1
+                or not dst.is_contiguous()
+            ):
+                raise ValueError(
+                    f"Invalid FlyDSL reload layout for {name}: {dst.shape} vs {src.shape}"
+                )
+        for dst, src in ((weight, q), (scale, s)):
+            self._copy_into_param(dst, src.contiguous().view(dst.dtype).view_as(dst))
+            self._sync.credit(dst)
+        return "updated"
 
     def _complete_sync(self, require_full, clear_kv_cache=True):
         super()._complete_sync(require_full, clear_kv_cache)
