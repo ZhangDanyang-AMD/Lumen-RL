@@ -45,6 +45,11 @@ policy:
       gpu_memory_utilization: 0.30
       enable_prefix_caching: false
       online_quant_config: null
+      engine_kwargs:
+        enforce_eager: false
+        compilation_config:
+          level: 0
+          cudagraph_capture_sizes: [1, 2, 4, 8, 16, 24, 32, 48, 64]
     vllm_cfg:
       transport: ray_http
       ray_http_start_server: false
