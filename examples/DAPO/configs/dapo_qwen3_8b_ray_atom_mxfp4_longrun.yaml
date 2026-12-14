@@ -1,8 +1,8 @@
 # Ray colocated ATOM MXFP4 rollout + MXFP4 actor formal long run.
 # W1x32/A1x32 native FP4 GEMMs with the ResQ activation residual on layers 0-31,
 # BF16 on the last 4 layers and lm_head. Hyperparameters match the BF16 run.
-# ATOM keeps BF16 weights next to the FP4 shadow, hence the higher
-# gpu_memory_utilization for the same KV pool.
+# Rollout holds FP4 weights only (BF16 freed after quantize, re-materialised
+# transiently during weight sync), so the KV budget matches the BF16 run.
 
 cluster:
   num_nodes: 1
@@ -42,7 +42,7 @@ policy:
       transport: ray_http
       tensor_parallel_size: 1
       kv_cache_dtype: bf16
-      gpu_memory_utilization: 0.36
+      gpu_memory_utilization: 0.30
       enable_prefix_caching: false
       online_quant_config: null
       engine_kwargs:
