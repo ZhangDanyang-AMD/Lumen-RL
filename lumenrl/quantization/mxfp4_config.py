@@ -19,12 +19,10 @@ _LAYER_RE = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 def _get(obj: Any, key: str, default: Any = None) -> Any:
     if obj is None:
         return default
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    try:
-        return obj.get(key, default)
-    except TypeError:
-        return getattr(obj, key, default)
+    getter = getattr(obj, "get", None)
+    if callable(getter):
+        return getter(key, default)
+    return getattr(obj, key, default)
 
 
 @dataclass(frozen=True)

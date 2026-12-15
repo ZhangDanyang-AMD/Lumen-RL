@@ -393,11 +393,13 @@ class MegatronNativeEngine(MegatronBaseEngine):
         self._r3_append = False
         self._r3_layer_indices: list[int] | None = None
         if self._r3_enabled and (ec.get("recompute_granularity") or None):
-            raise RuntimeError(
-                "MegatronNativeEngine R3 cannot use activation recomputation yet: "
-                "checkpointed forwards would replay the latest microbatch's "
-                "expert ids. Unset recompute_granularity while moe.r3.enabled."
-            )
+            if not self._atom_r3 or pp > 1:
+                raise RuntimeError(
+                    "MegatronNativeEngine R3 cannot use activation recomputation on "
+                    "non-ATOM or PP>1 schedules: checkpointed forwards would replay "
+                    "the latest microbatch's expert ids. Unset recompute_granularity "
+                    "or use PP=1 ATOM R3."
+                )
 
         # Megatron hard-requires sequence parallelism when MoE and TP are both on
         # (the MoE token dispatcher assumes SP-scattered activations under TP).
@@ -1770,8 +1772,13 @@ class MegatronNativeEngine(MegatronBaseEngine):
             qkv_format="thd",
         )
         from contextlib import nullcontext
-        replay = (self._atom_replay.use(layer_tensors, rows, tokens.device)
-                  if self._r3_enabled and self._atom_r3 else nullcontext())
+        replay = (
+            self._atom_replay.use(
+                layer_tensors, rows, tokens.device,
+                persist_for_recompute=bool(self._r3_append and torch.is_grad_enabled()),
+            )
+            if self._r3_enabled and self._atom_r3 else nullcontext()
+        )
         with replay:
             out = model(input_ids=tokens, position_ids=None, attention_mask=None, packed_seq_params=psp)
         return out, layouts
@@ -2123,7 +2130,9 @@ class MegatronNativeEngine(MegatronBaseEngine):
             )
         finally:
             if self._r3_enabled:
-                if not self._atom_r3:
+                if self._atom_r3:
+                    self._atom_replay.clear()
+                else:
                     clear_replay()
                 self._r3_batch_routes = None
                 self._r3_append = False
@@ -2264,7 +2273,9 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     )
             finally:
                 if self._r3_enabled:
-                    if not self._atom_r3:
+                    if self._atom_r3:
+                        self._atom_replay.clear()
+                    else:
                         clear_replay()
                     self._r3_batch_routes = None
                     self._r3_append = False
@@ -2319,8 +2330,10 @@ class MegatronNativeEngine(MegatronBaseEngine):
         sharded_sd = self._dist_sharded_state_dict(is_loading=True)
         sharded_sd["global_step"] = 0
         loaded = dc.load(sharded_sd, str(local_path))
-        self.module.load_state_dict(loaded["model"])
-        self.optimizer.load_state_dict(loaded["optimizer"])
+        # Megatron copies into leaf parameters/optimizer buffers in place.
+        with torch.no_grad():
+            self.module.load_state_dict(loaded["model"])
+            self.optimizer.load_state_dict(loaded["optimizer"])
         if self.lr_scheduler is not None and loaded.get("lr_scheduler") is not None:
             self.lr_scheduler.load_state_dict(loaded["lr_scheduler"])
         if dist.is_initialized():

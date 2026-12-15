@@ -252,6 +252,91 @@ def sonic_launcher(src):
     )
 
 
+def lumen_sonic(src):
+    # Megatron's TransformerBlock.sharded_state_dict rewrites layer prefixes on
+    # ShardedTensorFactory.key; derive the checkpoint key from the rewritten key
+    # rather than the construction-time closure prefix so mixed Sonic+BF16-tail
+    # models assemble one complete 48-layer ShardedTensor.
+    old = (
+        '''    local_key = f"{prefix}{'w1' if layer_name == 'linear_fc1' else 'w2'}"'''
+    )
+    assert src.count(old) == 1
+    src = src.replace(
+        old,
+        '''    leaf_key = "w1" if layer_name == "linear_fc1" else "w2"
+    local_key = f"{prefix}{leaf_key}"''',
+        1,
+    )
+    old_body = '''        shards = []
+        for local_index in range(num_local_experts):
+            global_index = global_indices[local_index]
+            expert_tensor = data[local_index].transpose(0, 1)
+            if singleton_local_shards:
+                checkpoint_key = f"{prefix}experts.{global_index}.{layer_name}.weight"
+                expert_offsets = sharded_offsets
+                prepend_axis_num = len(sharded_offsets)
+            else:
+                checkpoint_key = f"{prefix}experts.{layer_name}.weight"'''
+    assert src.count(old_body) == 1
+    src = src.replace(
+        old_body,
+        '''        key_prefix = key[: -len(leaf_key)] if key.endswith(leaf_key) else prefix
+        shards = []
+        for local_index in range(num_local_experts):
+            global_index = global_indices[local_index]
+            expert_tensor = data[local_index].transpose(0, 1)
+            if singleton_local_shards:
+                checkpoint_key = f"{key_prefix}experts.{global_index}.{layer_name}.weight"
+                expert_offsets = sharded_offsets
+                prepend_axis_num = len(sharded_offsets)
+            else:
+                checkpoint_key = f"{key_prefix}experts.{layer_name}.weight"''',
+        1,
+    )
+    old_remap = '''        """Map SequentialMLP or TEGroupedMLP checkpoint keys to Sonic storage."""\n        layout_key = f"{prefix}expert_layout"'''
+    assert src.count(old_remap) == 1
+    src = src.replace(
+        old_remap,
+        '''        """Map SequentialMLP or TEGroupedMLP checkpoint keys to Sonic storage."""
+        for key in [k for k in state_dict if k.startswith(prefix) and k.endswith("._extra_state")]:
+            state_dict.pop(key, None)
+        layout_key = f"{prefix}expert_layout"''',
+        1,
+    )
+    old_ret = """                on_merge=on_merge,\n            ),\n        }"""
+    assert src.count(old_ret) == 1
+    return src.replace(
+        old_ret,
+        """                on_merge=on_merge,
+            ),
+            **self._extra_state_shards(prefix, sharded_offsets, singleton_local_shards, global_indices, replica_id, ep_size),
+        }
+
+    @staticmethod
+    def _extra_state_shards(prefix, sharded_offsets, singleton_local_shards, global_indices, replica_id, ep_size):
+        from megatron.core.dist_checkpointing.mapping import ShardedObject
+
+        num_global_experts = ep_size * len(global_indices)
+        prefix_dims = tuple(off[2] for off in sharded_offsets)
+        prefix_offs = tuple(off[1] for off in sharded_offsets)
+        out = {}
+        for local_idx, global_idx in enumerate(global_indices):
+            for layer_name in ("linear_fc1", "linear_fc2"):
+                local_k = f"{prefix}local_experts.{local_idx}.{layer_name}._extra_state"
+                if singleton_local_shards:
+                    ckpt_k = f"{prefix}experts.{global_idx}.{layer_name}._extra_state"
+                    shape = (*prefix_dims, 1)
+                    offset = (*prefix_offs, 0)
+                else:
+                    ckpt_k = f"{prefix}experts.{layer_name}._extra_state"
+                    shape = (*prefix_dims, num_global_experts)
+                    offset = (*prefix_offs, global_idx)
+                out[local_k] = ShardedObject(ckpt_k, None, shape, offset, replica_id)
+        return out""",
+        1,
+    )
+
+
 FILES = {
     "ops/triton/gemm/grouped/sonic_mxfp4.py": (
         "7cfcf28445af22d2c0df6425f1bdfef080c30770fee2856a8a78e1d02815a347",
@@ -289,3 +374,16 @@ if __name__ == "__main__":
         dst = args.out / name
         dst.parent.mkdir(exist_ok=True, parents=True)
         dst.write_bytes(result.encode())
+    lumen_src = Path("/workspace/ATOM/atomrl/lumen/modules/sonic_moe.py")
+    if lumen_src.is_file():
+        raw = lumen_src.read_bytes()
+        if (
+            hashlib.sha256(raw).hexdigest()
+            != "7d591ff67a99902b945768633fabe24fd3a22de2f310879700ef38827f2a83a9"
+        ):
+            raise RuntimeError("Unsupported Lumen sonic_moe.py revision")
+        patched = lumen_sonic(raw.decode().replace("\r\n", "\n"))
+        compile(patched, "sonic_moe.py", "exec")
+        lumen_dst = args.out / "lumen/modules/sonic_moe.py"
+        lumen_dst.parent.mkdir(exist_ok=True, parents=True)
+        lumen_dst.write_bytes(patched.encode())

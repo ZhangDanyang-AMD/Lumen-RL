@@ -41,6 +41,13 @@ def test_attention_keep_out(keep, monkeypatch):
 
 
 def test_dense_only_exclusions():
+    from lumenrl.core.config import QuantizationConfig
+
+    qcfg = QuantizationConfig()
+    qcfg.rollout.precision = "mxfp4"
+    qcfg.rollout.mxfp4_moe_experts = True
+    qcfg.rollout.mxfp4_fp4_only = True
+    assert MXFP4Config.from_config(qcfg).fp4_only
     cfg = MXFP4Config(bf16_modules=("gate_up_proj",))
     assert not cfg.is_quantized_module("mlp.gate_proj")
     assert not cfg.is_quantized_module("mlp.up_proj")

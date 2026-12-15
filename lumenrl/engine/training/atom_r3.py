@@ -63,8 +63,7 @@ class AtomReplay:
 
         return routing
 
-    @contextmanager
-    def use(self, layers, rows, device):
+    def bind(self, layers, rows, device):
         ids = torch.stack(layers)
         if (
             ids.shape != (len(self.routers), ids.size(1), 8)
@@ -80,9 +79,20 @@ class AtomReplay:
             self.valid = valid.to(device)
         self.seen = set()
         self.indices = ids.to(device)
+
+    def clear(self):
+        self.indices = None
+        self.seen = set()
+
+    @contextmanager
+    def use(self, layers, rows, device, *, persist_for_recompute: bool = False):
+        self.bind(layers, rows, device)
+        ok = False
         try:
             yield
             if len(self.seen) != len(self.routers):
                 raise RuntimeError("Not all actor routers consumed their ATOM routes")
+            ok = True
         finally:
-            self.indices = None
+            if not (ok and persist_for_recompute):
+                self.clear()

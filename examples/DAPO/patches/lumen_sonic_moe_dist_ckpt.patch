@@ -1,0 +1,75 @@
+diff --git a/lumen/modules/sonic_moe.py b/lumen/modules/sonic_moe.py
+index 348ad4c..494c5cb 100644
+--- a/lumen/modules/sonic_moe.py
++++ b/lumen/modules/sonic_moe.py
+@@ -84,7 +84,8 @@ def _stacked_expert_factory(
+     ``global_indices[i]`` is the logical expert held in local slot ``i`` (contiguous by
+     default), so checkpoints stay in logical expert order under an expert placement.
+     """
+-    local_key = f"{prefix}{'w1' if layer_name == 'linear_fc1' else 'w2'}"
++    leaf_key = "w1" if layer_name == "linear_fc1" else "w2"
++    local_key = f"{prefix}{leaf_key}"
+     num_local_experts = tensor.shape[0]
+     num_global_experts = ep_size * num_local_experts
+     if global_indices is None:
+@@ -94,16 +95,17 @@ def _stacked_expert_factory(
+     def build_fn(key, data, factory_replica_id, flattened_range):
+         if flattened_range is not None:
+             raise ValueError("Flattened optimizer ranges are not supported for SonicMoE")
++        key_prefix = key[: -len(leaf_key)] if key.endswith(leaf_key) else prefix
+         shards = []
+         for local_index in range(num_local_experts):
+             global_index = global_indices[local_index]
+             expert_tensor = data[local_index].transpose(0, 1)
+             if singleton_local_shards:
+-                checkpoint_key = f"{prefix}experts.{global_index}.{layer_name}.weight"
++                checkpoint_key = f"{key_prefix}experts.{global_index}.{layer_name}.weight"
+                 expert_offsets = sharded_offsets
+                 prepend_axis_num = len(sharded_offsets)
+             else:
+-                checkpoint_key = f"{prefix}experts.{layer_name}.weight"
++                checkpoint_key = f"{key_prefix}experts.{layer_name}.weight"
+                 expert_offsets = (
+                     *sharded_offsets,
+                     (len(sharded_offsets), global_index, num_global_experts),
+@@ -336,6 +338,8 @@ class SonicMoEExperts(nn.Module):
+         *args,
+     ) -> None:
+         """Map SequentialMLP or TEGroupedMLP checkpoint keys to Sonic storage."""
++        for key in [k for k in state_dict if k.startswith(prefix) and k.endswith("._extra_state")]:
++            state_dict.pop(key, None)
+         layout_key = f"{prefix}expert_layout"
+         saved_layout = state_dict.get(layout_key)
+         if saved_layout is not None:
+@@ -412,8 +416,31 @@ class SonicMoEExperts(nn.Module):
+                 global_indices=global_indices,
+                 on_merge=on_merge,
+             ),
++            **self._extra_state_shards(prefix, sharded_offsets, singleton_local_shards, global_indices, replica_id, ep_size),
+         }
+ 
++    @staticmethod
++    def _extra_state_shards(prefix, sharded_offsets, singleton_local_shards, global_indices, replica_id, ep_size):
++        from megatron.core.dist_checkpointing.mapping import ShardedObject
++
++        num_global_experts = ep_size * len(global_indices)
++        prefix_dims = tuple(off[2] for off in sharded_offsets)
++        prefix_offs = tuple(off[1] for off in sharded_offsets)
++        out = {}
++        for local_idx, global_idx in enumerate(global_indices):
++            for layer_name in ("linear_fc1", "linear_fc2"):
++                local_k = f"{prefix}local_experts.{local_idx}.{layer_name}._extra_state"
++                if singleton_local_shards:
++                    ckpt_k = f"{prefix}experts.{global_idx}.{layer_name}._extra_state"
++                    shape = (*prefix_dims, 1)
++                    offset = (*prefix_offs, 0)
++                else:
++                    ckpt_k = f"{prefix}experts.{layer_name}._extra_state"
++                    shape = (*prefix_dims, num_global_experts)
++                    offset = (*prefix_offs, global_idx)
++                out[local_k] = ShardedObject(ckpt_k, None, shape, offset, replica_id)
++        return out
++
+     def forward(
+         self,
+         permuted_local_hidden_states: torch.Tensor,
