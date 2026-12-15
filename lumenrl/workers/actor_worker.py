@@ -332,6 +332,7 @@ class LumenActorWorker(BaseWorker):
                 # One key: the Megatron TransformerConfig field name, which is
                 # what all three engines read. ``r3_enabled`` was an alias.
                 "moe_enable_routing_replay": r3_enabled,
+                "atom_r3": r3_enabled and r3_gen == 'atom',
                 # FP8 training. Carried as the resolved FP8Config fields rather
                 # than raw strings so the engine never parses a recipe name, and
                 # so one place decides what an "AMD FP8 recipe" means -- see
@@ -461,7 +462,22 @@ class LumenActorWorker(BaseWorker):
 
         # Megatron backend owns its own (GPTModel) forward + logprob path.
         if hasattr(self._engine, "engine_compute_log_probs"):
+            replay = getattr(self._engine, '_atom_replay', None)
+            if replay is not None and batch.meta.get('measure_atom_r3'):
+                replay.stats.clear()
+                replay.measure = True
+                try:
+                    natural = self._engine.engine_compute_log_probs(batch)['log_probs']
+                    sums = torch.stack(replay.stats).sum(0).cpu()
+                finally:
+                    replay.measure = False
+                    replay.stats.clear()
+            else:
+                natural = None
             out = self._engine.engine_compute_log_probs(batch)
+            if natural is not None:
+                out.tensors['natural_log_probs'] = natural
+                out.tensors['route_counts'] = sums.repeat(batch.batch_size, 1) / batch.batch_size
             src = getattr(self._engine, "is_mp_src_rank_with_outputs", None)
             if src is not None and not src():
                 return DataProto(meta=dict(batch.meta))

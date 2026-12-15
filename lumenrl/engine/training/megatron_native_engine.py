@@ -388,6 +388,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
         self._r3_enabled = self._is_moe and bool(
             ec.get("moe_enable_routing_replay", False)
         )
+        self._atom_r3 = self._r3_enabled and bool(ec.get('atom_r3', False))
         self._r3_batch_routes = None
         self._r3_append = False
         self._r3_layer_indices: list[int] | None = None
@@ -452,7 +453,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 moe_kwargs["moe_router_bias_update_rate"] = float(ec.get("moe_router_bias_update_rate"))
             if shared_ffn > 0:
                 moe_kwargs["moe_shared_expert_intermediate_size"] = shared_ffn
-            if self._r3_enabled:
+            if self._r3_enabled and not self._atom_r3:
                 moe_kwargs["moe_enable_routing_replay"] = True
 
         recompute_kwargs: dict = {}
@@ -574,7 +575,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 except TypeError:
                     spec = get_gpt_layer_local_spec(qk_layernorm=True)
 
-        if self._r3_enabled:
+        if self._r3_enabled and not self._atom_r3:
             from lumenrl.engine.training.megatron_r3_replay import clear_stale_instances
 
             clear_stale_instances()
@@ -637,6 +638,12 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 raise RuntimeError(f"Native(TE) load missing keys: {real_missing[:6]} ...")
             del meg_state
             self.module = model.cuda()
+            if self._atom_r3:
+                from lumenrl.engine.training.atom_r3 import AtomReplay
+                if tp != 1 or pp != 1 or cp != 1 or hf.get('model_type') != 'qwen3_moe':
+                    raise ValueError('ATOM R3 requires Qwen3 MoE TP=PP=CP=1')
+                self._atom_replay = AtomReplay(self.module)
+                self._r3_layer_indices = list(range(len(self.module.decoder.layers)))
             self._local_varlen = False
             if not self._use_te and os.getenv('LUMENRL_LOCAL_VARLEN') == '1':
                 from lumenrl.engine.training.local_varlen import install_local_varlen
@@ -1619,6 +1626,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 S = int(ids.numel())
                 inp = ids.view(1, S)
                 pos = torch.arange(S, device=ids.device, dtype=torch.long).view(1, S)
+                if self._atom_r3:
+                    raise RuntimeError('ATOM R3 requires LUMENRL_LOCAL_VARLEN=1 or TE packed attention')
                 o = model(input_ids=inp, position_ids=pos, attention_mask=None,
                           packed_seq_params=None)
                 o = o.reshape(-1, o.shape[-1])[:S]
@@ -1741,8 +1750,9 @@ class MegatronNativeEngine(MegatronBaseEngine):
                 tp_rank=mpu.get_tensor_model_parallel_rank(),
                 sequence_parallel=self._sp,
             )
-            layer_tensors = [t.to(device=tokens.device) for t in layer_tensors]
-            install_replay(layer_tensors, append=self._r3_append)
+            if not self._atom_r3:
+                layer_tensors = [t.to(device=tokens.device) for t in layer_tensors]
+                install_replay(layer_tensors, append=self._r3_append)
         # For RoPE + packed thd, Megatron derives positions from cu_seqlens and
         # CP rank; explicit position_ids are neither needed nor consumed.
         cu = torch.tensor(local_offsets, dtype=torch.int32, device=tokens.device) * self._cp
@@ -1758,12 +1768,11 @@ class MegatronNativeEngine(MegatronBaseEngine):
             max_seqlen_kv=mx,
             qkv_format="thd",
         )
-        out = model(
-            input_ids=tokens,
-            position_ids=None,
-            attention_mask=None,
-            packed_seq_params=psp,
-        )
+        from contextlib import nullcontext
+        replay = (self._atom_replay.use(layer_tensors, rows, tokens.device)
+                  if self._r3_enabled and self._atom_r3 else nullcontext())
+        with replay:
+            out = model(input_ids=tokens, position_ids=None, attention_mask=None, packed_seq_params=psp)
         return out, layouts
 
     def _cp_row_logprob_entropy(
@@ -2103,7 +2112,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
         if self._r3_enabled:
             self._r3_batch_routes = routes_from_batch(batch)
             self._r3_append = True
-            clear_replay()
+            if not self._atom_r3:
+                clear_replay()
         try:
             losses = fwd_bwd(
                 forward_step_func=forward_step, data_iterator=[data_iter], model=[self._ddp],
@@ -2111,7 +2121,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
             )
         finally:
             if self._r3_enabled:
-                clear_replay()
+                if not self._atom_r3:
+                    clear_replay()
                 self._r3_batch_routes = None
                 self._r3_append = False
 
@@ -2233,7 +2244,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
             if self._r3_enabled:
                 self._r3_batch_routes = routes_from_batch(batch)
                 self._r3_append = False
-                clear_replay()
+                if not self._atom_r3:
+                    clear_replay()
             try:
                 with torch.no_grad():
                     data_store = fwd_bwd(
@@ -2243,7 +2255,8 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     )
             finally:
                 if self._r3_enabled:
-                    clear_replay()
+                    if not self._atom_r3:
+                        clear_replay()
                     self._r3_batch_routes = None
                     self._r3_append = False
             # ``data_store`` is populated on the last stage only.

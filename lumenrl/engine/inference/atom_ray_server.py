@@ -57,12 +57,25 @@ class ATOMRayServer:
         # ATOM's preemption counter is cumulative; keep the last reading so
         # each batch can report its own.
         self._preemptions_seen = 0
+        self._route_dir = None
+
+    def _routes(self, out, prompt):
+        if self._route_dir is None:
+            return {}
+        from lumenrl.engine.inference.atom_routes import consume
+        return {'routed_experts': consume(self._route_dir.name, out, prompt)}
 
     async def launch(self) -> bool:
         from atom.rollout.async_engine import AsyncLLMEngine
 
         kwargs = dict(self.engine_kwargs)
         mxfp4_spec = kwargs.pop("lumenrl_mxfp4", None)
+        if kwargs.pop('lumenrl_atom_r3', False):
+            from lumenrl.engine.inference.atom_routes import setup
+            if not mxfp4_spec or kwargs.get('enable_prefix_caching') or any(
+                    kwargs.get(k, 1) != 1 for k in ('tensor_parallel_size', 'data_parallel_size')):
+                raise RuntimeError('ATOM R3 requires MXFP4 TP1 DP1 and prefix caching off')
+            self._route_dir = setup()
         if mxfp4_spec:
             from lumenrl.quantization.mxfp4_config import ROLLOUT_ENV
 
@@ -74,6 +87,9 @@ class ATOMRayServer:
         kwargs.setdefault("port", self._get_free_port())
         self._pin_cudagraph_mode(kwargs)
         self.engine = AsyncLLMEngine(**kwargs)
+        if self._route_dir is not None:
+            from lumenrl.engine.inference.atom_routes import bind_outputs
+            bind_outputs(self.engine)
         logger.info(
             "ATOMRayServer[%d]: AsyncLLMEngine ready (master=%s:%s online_quant=%s).",
             self.replica_rank,
@@ -237,7 +253,8 @@ class ATOMRayServer:
         logprobs = out.get("logprobs") if isinstance(out, dict) else None
         return {
             "text": out.get("text", "") if isinstance(out, dict) else "",
-            "prompt_token_ids": prompt_ids,
+            'prompt_token_ids': prompt_ids,
+            **self._routes(out, prompt_ids),
             "token_ids": token_ids,
             "logprobs": [float(x) for x in logprobs] if logprobs is not None else None,
         }
@@ -282,7 +299,8 @@ class ATOMRayServer:
             logprobs = out.get("logprobs") if isinstance(out, dict) else None
             results.append({
                 "text": out.get("text", "") if isinstance(out, dict) else "",
-                "prompt_token_ids": p_ids,
+                'prompt_token_ids': p_ids,
+                **self._routes(out, p_ids),
                 "token_ids": token_ids,
                 "logprobs": [float(x) for x in logprobs] if logprobs is not None else None,
             })

@@ -5,16 +5,16 @@ set -euo pipefail
 root=${DATA_ROOT:?set DATA_ROOT to the host data directory}
 image=${IMAGE:-xdai/lumen-rl-a4w4:v2}
 mode=${1:-check}
-case "$mode" in check|flydsl|triton|bf16|train) ;; *) exit 2 ;; esac
+case "$mode" in check|routes|flydsl|triton|bf16|train) ;; *) exit 2 ;; esac
 base=/shm/Lumen-RL/examples/DAPO
 args=(-v "$root:/shm")
-if [[ $mode == flydsl || $mode == check || $mode == train ]]; then
+if [[ $mode == flydsl || $mode == check || $mode == routes || $mode == train ]]; then
     overlay=$(mktemp -d "$root/dual.XXXXXXXX")
     docker run --rm --user "$(id -u):$(id -g)" "${args[@]}" --entrypoint python "$image" "$base/build_flydsl_resq.py" "/shm/${overlay##*/}"
-    for file in fused_moe.py ops/flydsl/moe_kernels.py ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py; do
+    for file in fused_moe.py ops/flydsl/moe_kernels.py ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py ops/triton/gemm/grouped/sonic_mxfp4.py ops/triton/_triton_kernels/moe/sonicmoe/grouped_gemm_triton.py; do
         args+=(-v "$overlay/$file:/app/aiter-test/aiter/$file:ro")
     done
-    args+=(-e AITER_FLYDSL_AOT_CACHE=0 -e ATOM_USE_TRITON_MOE=0 -e RESQ_TILE_M -e RESQ_FUSE -e RESQ_BENCH)
+    args+=(-e LUMENRL_SONIC_DUAL_A="${LUMENRL_SONIC_DUAL_A:-0}" -e AITER_FLYDSL_AOT_CACHE=0 -e ATOM_USE_TRITON_MOE=0 -e RESQ_TILE_M -e RESQ_FUSE -e RESQ_BENCH)
 fi
 if [[ $mode == train ]]; then
     # Dedicated 8-GPU EP8 host. Never remove a running container on relaunch.
@@ -33,7 +33,7 @@ if [[ $mode == train ]]; then
         -e CUDA_DEVICE_MAX_CONNECTIONS=1 -e RAY_DEDUP_LOGS=0 -e LUMENRL_FP32_MOE_ROUTER=0 \
         -e RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES=1 -e RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES=1 \
         -e RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 -e ATOM_DISABLE_VLLM_PLUGIN=1 -e TORCHDYNAMO_DISABLE=1 \
-        -e LUMENRL_LOCAL_VARLEN="${LUMENRL_LOCAL_VARLEN:-0}" -e ACTOR_BUDGET="${ACTOR_BUDGET:-8192}" \
+        -e ATOM_R3="${ATOM_R3:-0}" -e LUMENRL_LOCAL_VARLEN="${LUMENRL_LOCAL_VARLEN:-0}" -e ACTOR_BUDGET="${ACTOR_BUDGET:-8192}" \
         -e RESQ_GRAPH="${RESQ_GRAPH:-0}" -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
             export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
             mkdir -p /shm/wandb
@@ -45,11 +45,17 @@ if [[ $mode == train ]]; then
                         policy.training.megatron_cfg.use_packed_sequences=true
                         "policy.training.megatron_cfg.max_tokens_per_gpu=$ACTOR_BUDGET")
             fi
+            if [[ $ATOM_R3 == 1 ]]; then
+                [[ $LUMENRL_LOCAL_VARLEN == 1 ]] || exit 2
+                packed+=(moe.r3.enabled=true moe.r3.rollout_replay=true moe.r3.replay_mode=hard_assignment logger.wandb.name=qwen3-30b-a3b-moeresq-atom-r3-tis)
+            fi
             exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" "policy.generation.vllm_cfg.enforce_eager=$eager" "${packed[@]}" > /shm/dual_rl_$(date +%s).log 2>&1'
     exit
 fi
 args+=(--entrypoint python -e RESQ_GRAPH)
-if [[ $mode == check ]]; then
+if [[ $mode == routes ]]; then
+    command=("$base/check_atom_r3.py")
+elif [[ $mode == check ]]; then
     command=("$base/check_flydsl_resq.py")
     args+=(-e MODEL=/shm/models/Qwen3-30B-A3B-Base)
 else

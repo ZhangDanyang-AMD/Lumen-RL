@@ -76,7 +76,23 @@ class MXFP4ModelRunner(RLHFModelRunner):
             "moe_experts=%s",
             self.label, len(self._mxfp4_linears), cfg.resq, num_layers, n_router_skipped, cfg.moe_experts,
         )
+        self._capture_ids = None
+        if os.environ.get('LUMENRL_ATOM_ROUTE_DIR'):
+            from lumenrl.engine.inference.atom_routes import Capture
+            self._capture_ids = Capture(model, device, config.max_num_batched_tokens)
         return model
+
+    def run_model(self, input_ids, batch=None):
+        from atom.utils.forward_context import get_forward_context
+        capture = getattr(self, '_capture_ids', None)
+        real = capture is not None and batch is not None and not batch.is_dummy_run
+        if real:
+            positions = get_forward_context().context.positions
+            capture.buf[:, :int(sum(batch.num_scheduled_tokens))].fill_(255)
+        output = super().run_model(input_ids, batch)
+        if real:
+            capture.snapshot(batch, input_ids, positions)
+        return output
 
     def _unreloadable_params(self):
         # Only these four buffers have a BF16 -> packed in-place writer below.

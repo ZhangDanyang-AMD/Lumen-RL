@@ -169,6 +169,7 @@ def install_sonic_expert_resq() -> bool:
         return True
     from aiter.ops.triton.moe import sonic_mxfp4 as sm
 
+    dual = os.environ.get('LUMENRL_SONIC_DUAL_A') == '1'
     cls = sm._PreRoutedMXFP4
     orig_forward = cls.forward
 
@@ -195,21 +196,24 @@ def install_sonic_expert_resq() -> bool:
             packed = sm.pack_pre_routed_weights(w1, w2)
         w1_t, w2_t, _w1_p, _w2_p = packed
 
-        def gmm(a_bf16, wt, quant):
+        def gmm(a_bf16, wt, quant, residual=None):
             return sm.grouped_mxfp4_weight_gemm(
                 a_bf16, wt[0], wt[1], counts, activation_format=fwd_format,
                 metadata=meta, quantized_activation=quant,
+                **({'residual': residual} if dual else {}),
             )
 
         # FC1: Q(X)W1 + Q(dX)W1
         qx, qr = resq_split(x)
-        h1 = gmm(x, w1_t, qx)
-        h1 = h1 + gmm(x, w1_t, qr)
+        h1 = gmm(x, w1_t, qx, qr)
+        if not dual:
+            h1 = h1 + gmm(x, w1_t, qr)
         a = sm.activation_fwd(h1, i, "swiglu", concat_layout=True)
         # FC2: Q(A)W2 + Q(dA)W2
         qa, qar = resq_split(a)
-        y = gmm(a, w2_t, qa)
-        y = y + gmm(a, w2_t, qar)
+        y = gmm(a, w2_t, qa, qar)
+        if not dual:
+            y = y + gmm(a, w2_t, qar)
 
         ctx.counts, ctx.recipe, ctx.packed = counts, recipe, packed
         ctx.bwd_meta, ctx.offsets = bwd_meta, offsets

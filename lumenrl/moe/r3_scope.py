@@ -1,6 +1,4 @@
-"""Production R3 is vLLM + hard-assignment expert ids only.
-
-``assert_supported_r3`` fail-closes ATOM rollout and ``replay_mode=distribution``.
+"""Hard-assignment expert IDs from vLLM or the Qwen3 ATOM runner.
 Do not import this from ``lumenrl.moe`` inside ``lumenrl.core.config`` — import
 this module directly so config load does not cycle through ``R3Manager``.
 """
@@ -45,17 +43,14 @@ def r3_fields_from_config(config: Any) -> tuple[bool, str, str]:
 
 
 def assert_supported_r3(*, replay_mode: str, generation_backend: str) -> None:
-    """Raise unless this enabled R3 job is vLLM hard-assignment.
+    """Raise unless the backend supports hard assignment.
 
     Call only when ``moe.r3.enabled`` (or equivalent) is already true.
     """
     backend = (generation_backend or "").strip().lower()
     mode = (replay_mode or "").strip().lower()
-    if backend != SUPPORTED_R3_GENERATION_BACKEND:
-        raise RuntimeError(
-            "moe.r3.enabled=true requires policy.generation_backend=vllm; "
-            f"got {generation_backend!r}. ATOM R3 is not supported yet."
-        )
+    if backend not in (SUPPORTED_R3_GENERATION_BACKEND, 'atom'):
+        raise RuntimeError(f'R3 requires vllm or atom; got {generation_backend!r}')
     if mode != SUPPORTED_R3_REPLAY_MODE:
         raise RuntimeError(
             "moe.r3.enabled=true requires moe.r3.replay_mode=hard_assignment; "

@@ -676,16 +676,15 @@ class QuantizationConfig:
 
 @dataclass
 class R3Config:
-    # Production R3 is vLLM + hard_assignment only. ``assert_supported_r3``
-    # fail-closes ATOM backends and replay_mode=distribution.
+    # R3 accepts only hard_assignment. ``assert_supported_r3``
+    # rejects distribution replay. ATOM requires the MXFP4 MoE runner.
     enabled: bool = False
     record_router_logits: bool = False
     replay_mode: str = "hard_assignment"
     # Rollout Routing Replay (arXiv 2510.11370): take the top-k expert ids the
     # ROLLOUT engine actually selected and replay them in the training forward
     # and backward, instead of re-deriving routing from the trainer's own
-    # hidden states. ``enabled`` above is the older trainer-internal replay
-    # (old-logprob forward -> update), which is a different mechanism.
+    # hidden states. Native Megatron uses enabled for both old-logprob and update.
     #
     # This is the only thing that removes train/rollout expert-selection flips
     # rather than making them less likely: on Qwen3-30B-A3B, 6.4% of
@@ -1015,6 +1014,13 @@ class LumenRLConfig:
             return
         from lumenrl.moe.r3_scope import assert_supported_r3
 
+        if self.policy.generation_backend == 'atom' and (
+            self.policy.training_backend != 'megatron_native'
+            or not self.quantization.rollout.mxfp4_moe_experts
+            or self.quantization.rollout.precision != 'mxfp4'
+            or not self.controller.ray.enabled
+        ):
+            raise RuntimeError('ATOM R3 requires Ray Megatron native + MXFP4 MoE')
         assert_supported_r3(
             replay_mode=self.moe.r3.replay_mode,
             generation_backend=self.policy.generation_backend,

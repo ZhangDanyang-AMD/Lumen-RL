@@ -48,7 +48,8 @@ def main():
         "moe_router_dtype": None,
         "moe_aux_loss_coeff": 0.0,
         "build_optimizer": True,
-        "moe_enable_routing_replay": False,
+        "moe_enable_routing_replay": os.getenv("R3_CHECK") == "1",
+        "atom_r3": os.getenv("R3_CHECK") == "1",
         "mxfp4_moe_expert_recipe": "a4w4",
         "mxfp4_attn_linear_recipe": "a4w4",
         "mxfp4_moe_resq": True,
@@ -73,6 +74,12 @@ def main():
     engine.lr_scheduler = None
     for group in engine.optimizer.param_groups:
         group["lr"] = 0.0
+    if os.getenv("R3_CHECK") == "1":
+        from check_r3_actor import check
+
+        check(engine, rank)
+        dist.destroy_process_group()
+        return
     torch.manual_seed(42 + rank)
     length = int(os.getenv("LEN", "768"))
     tokens = torch.randint(100, 10000, (8, length))

@@ -603,6 +603,8 @@ class RLTrainer:
                 _os.environ.setdefault("ATOM_USE_TRITON_MOE", "1")
             engine_kwargs["lumenrl_mxfp4"] = mxfp4_cfg.to_json()
 
+        if self.config.moe.r3.enabled:
+            engine_kwargs['lumenrl_atom_r3'] = True
         extra = getattr(atom_cfg, "engine_kwargs", {}) or {}
         if extra:
             engine_kwargs.update(dict(extra))
@@ -714,9 +716,7 @@ class RLTrainer:
                 raw_routes = res.get("routed_experts")
                 if raw_routes is None:
                     raise RuntimeError(
-                        "moe.r3.enabled=true but vLLM returned no routed_experts. "
-                        "The rollout image must include the MILES vLLM patch and "
-                        "enable_return_routed_experts support."
+                        'moe.r3.enabled=true but the rollout engine returned no routed_experts'
                     )
                 routes = torch.as_tensor(raw_routes)
                 expected = len(p_ids) + len(g_ids) - 1
@@ -3855,6 +3855,8 @@ class RLTrainer:
                     f"got {len(rollout_routing)}, expected {sequences.shape[0]}"
                 )
             req_ragged["rollout_routing"] = list(rollout_routing)
+        if role == 'actor' and rollout_routing is not None and self.config.policy.generation_backend == 'atom':
+            meta['measure_atom_r3'] = self.global_step % 10 == 0
         req = DataProto(tensors=req_tensors, meta=meta, ragged=req_ragged)
         role_cfg = self.config.controller.ray.actor if role == "actor" else self.config.controller.ray.ref
         out = wg.dispatch_and_call(
@@ -3863,6 +3865,10 @@ class RLTrainer:
             mode=role_cfg.dispatch_mode,
             lazy_key=role_cfg.lazy_dispatch_key,
         )
+        if role == 'actor':
+            self._route_check = None
+            if meta.get('measure_atom_r3'):
+                self._route_check = (out['natural_log_probs'], out['route_counts'].sum(0))
         if "log_probs" in out.tensors:
             logp = out["log_probs"].to(self._device)
         elif "ref_log_probs" in out.tensors:
@@ -4335,6 +4341,23 @@ class RLTrainer:
             _rlp_ray = batch.tensors.get("rollout_log_probs", batch.tensors.get("fp8_logprobs"))
             _rc_want_ray = (_rc_cfg_ray.rollout_is or _rc_cfg_ray.rollout_rs or _bypass_ray) and "old_log_probs" in batch.tensors and _rlp_ray is not None
             _r3_verify_metrics: dict[str, float] = {}
+            alignment = {}
+            if getattr(self, '_route_check', None) is not None and _rlp_ray is not None:
+                natural, counts = self._route_check
+                self._route_check = None
+                denominator = (seq_mask.sum() - seq_mask.size(0)).item() * 48
+                for key, count in zip(('top8_overlap','top8_set_match','top1_match'), counts):
+                    alignment['alignment/' + key] = count.item() / denominator
+                valid = response_mask.bool()
+                lp = _rlp_ray[:, :valid.size(1)][valid].float()
+                alignment['alignment/zero_logprob_fraction'] = (lp == 0).float().mean().item()
+                for name, recomputed in [('before', natural), ('after', old_log_probs)]:
+                    actor_lp = recomputed.to(lp.device)[:, :valid.size(1)][valid].float()
+                    delta = actor_lp - lp
+                    alignment[f'alignment/k3_kl_{name}'] = (delta.expm1() - delta).mean().item()
+                    alignment[f'alignment/abs_diff_{name}'] = delta.abs().mean().item()
+                    alignment[f'alignment/prob_pcc_{name}'] = torch.corrcoef(torch.stack([lp.exp(), actor_lp.exp()]))[0,1].item()
+                logger.info('ATOM R3 paired check: %s', alignment)
             if self._r3_print_train_rollout_mismatch and "old_log_probs" in batch.tensors and _rlp_ray is not None:
                 _r3_verify_metrics = self._r3_verify_old_vs_rollout(
                     batch.tensors["old_log_probs"], _rlp_ray, response_mask,
@@ -4394,6 +4417,7 @@ class RLTrainer:
                 metrics.update(_rc_metrics_ray)
             if _position_mismatch_metrics:
                 metrics.update(_position_mismatch_metrics)
+            metrics.update(alignment)
             if _r3_verify_metrics:
                 metrics.update(_r3_verify_metrics)
 

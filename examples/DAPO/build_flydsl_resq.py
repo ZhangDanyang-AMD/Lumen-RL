@@ -201,7 +201,66 @@ def launcher(src):
     return src
 
 
+def sonic_kernel(src):
+    # Preserve all stock backward and single-plane specializations. The residual
+    # consumes the same B and E8M0 scale registers before accumulator cast.
+    src = src.replace(
+        "    A_scales_ptr=None,",
+        "    A_scales_ptr=None,\n    Residual=None,\n    Residual_scales=None,",
+        1,
+    )
+    dot = '                acc = tl.dot_scaled(a, sa, "e2m1", b, sb, "e2m1", acc)'
+    assert src.count(dot) == 1
+    return src.replace(
+        dot,
+        dot
+        + """
+                if Residual is not None:
+                    r = tl.load(Residual + a_row_idx[:, None] * (K // 2) + a_byte_k[None, :],
+                                m_mask[:, None] & (a_byte_k[None, :] < K // 2), 0)
+                    sr = tl.load(Residual_scales + a_row_idx[:, None] * (K // 32) + a_scale_k[None, :],
+                                 m_mask[:, None] & (a_scale_k[None, :] < K // 32), 127)
+                    acc = tl.dot_scaled(r, sr, "e2m1", b, sb, "e2m1", acc)""",
+    )
+
+
+def sonic_launcher(src):
+    src = src.replace(
+        "    quantized_activation=None,",
+        "    quantized_activation=None,\n    residual=None,",
+        1,
+    )
+    src = src.replace(
+        '    offsets = metadata["offsets"]\n    expert_block_base =',
+        """    if residual is not None:
+        if activation_format != 'mxfp4' or mapped_activation or quantized_activation is None:
+            raise ValueError('dual-A requires plain MXFP4 activations')
+        for p, r in zip(quantized_activation, residual, strict=True):
+            if (p.shape, p.dtype, p.device) != (r.shape, r.dtype, r.device) or not r.is_contiguous():
+                raise ValueError('residual layout must match main plane')
+        bk = 256
+        cfg = dict(cfg, num_stages=1)
+    offsets = metadata["offsets"]
+    expert_block_base =""",
+    )
+    assert "bk = 256" in src
+    return src.replace(
+        "        A_scales_ptr=a_scales,",
+        """        A_scales_ptr=a_scales,
+        Residual=residual[0] if residual is not None else None,
+        Residual_scales=residual[1] if residual is not None else None,""",
+    )
+
+
 FILES = {
+    "ops/triton/gemm/grouped/sonic_mxfp4.py": (
+        "7cfcf28445af22d2c0df6425f1bdfef080c30770fee2856a8a78e1d02815a347",
+        sonic_launcher,
+    ),
+    "ops/triton/_triton_kernels/moe/sonicmoe/grouped_gemm_triton.py": (
+        "813a5d2e031ed0dc550d4c988a6cd020be319dbacfc197b5af2f82dc2fcb6962",
+        sonic_kernel,
+    ),
     "fused_moe.py": (
         "552a1ad15dc4234b00e66cbc6692ba6956c20819a2e90b440a4a6b16ff828d16",
         dispatch,
@@ -225,7 +284,7 @@ if __name__ == "__main__":
         data = (args.root / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise RuntimeError(f"Unsupported AITER revision: {name}")
-        result = transform(data.decode())
+        result = transform(data.decode().replace("\r\n", "\n"))
         compile(result, name, "exec")
         dst = args.out / name
         dst.parent.mkdir(exist_ok=True, parents=True)
