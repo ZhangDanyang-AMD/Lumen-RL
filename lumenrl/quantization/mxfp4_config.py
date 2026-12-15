@@ -8,6 +8,11 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 RESQ_MODES = ("none", "act")
+# ATOM fuses q/k/v and gate/up into one projection; the actor keeps HF's split
+# names. Keep-out lists use ATOM's fused names and both sides map onto them.
+FUSED_MODULES = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
+_TO_FUSED = {"q_proj": "qkv_proj", "k_proj": "qkv_proj", "v_proj": "qkv_proj",
+             "gate_proj": "gate_up_proj", "up_proj": "gate_up_proj"}
 ROLLOUT_ENV = "LUMENRL_ROLLOUT_MXFP4"
 _LAYER_RE = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 
@@ -30,8 +35,13 @@ class MXFP4Config:
     resq: str = "none"
     num_first_layers_in_bf16: int = 0
     num_last_layers_in_bf16: int = 0
+    bf16_modules: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "bf16_modules", tuple(str(m) for m in self.bf16_modules))
+        unknown = set(self.bf16_modules) - set(FUSED_MODULES)
+        if unknown:
+            raise ValueError(f"mxfp4_bf16_modules takes {FUSED_MODULES}, got {sorted(unknown)}")
         if self.resq not in RESQ_MODES:
             raise ValueError(f"mxfp4_resq must be one of {RESQ_MODES}, got {self.resq!r}")
         if self.training and not self.rollout:
@@ -53,10 +63,16 @@ class MXFP4Config:
             resq=str(_get(rollout, "mxfp4_resq", "none") or "none").lower(),
             num_first_layers_in_bf16=keep_out("num_first_layers_in_bf16"),
             num_last_layers_in_bf16=keep_out("num_last_layers_in_bf16"),
+            bf16_modules=tuple(_get(rollout, "mxfp4_bf16_modules", None) or ()),
         )
 
     def is_quantized_layer(self, idx: int, num_layers: int) -> bool:
         return self.num_first_layers_in_bf16 <= idx < num_layers - self.num_last_layers_in_bf16
+
+    def is_quantized_module(self, name: str) -> bool:
+        """False for a projection on the BF16 keep-out list (ATOM or HF name)."""
+        leaf = name.rsplit(".", 1)[-1]
+        return _TO_FUSED.get(leaf, leaf) not in self.bf16_modules
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
