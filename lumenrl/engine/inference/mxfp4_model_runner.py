@@ -33,10 +33,23 @@ logger = logging.getLogger("atom")
 _EMPTY = 0  # placeholder numel for a freed BF16 weight buffer
 
 
+@torch.library.custom_op("lumenrl::mxfp4_linear", mutates_args=())
+def _mxfp4_linear_op(x: torch.Tensor, w: torch.Tensor, s: torch.Tensor, resq: bool) -> torch.Tensor:
+    return mxfp4.linear(x, w, s, resq)
+
+
+@_mxfp4_linear_op.register_fake
+def _(x, w, s, resq):
+    return x.new_empty((*x.shape[:-1], w.shape[0]))
+
+
 def _forward(self, x, x_scale=None, otype=None, out=None):
     if x_scale is not None or out is not None:
         raise ValueError(f"{self.prefix}: MXFP4 linear takes BF16 input without out=")
-    y = mxfp4.linear(x, self._mxfp4_w, self._mxfp4_s, self._mxfp4_resq)
+    # An opaque custom op: ATOM's compilation level 3 traces the model into one
+    # dynamo graph, and the Triton/AITER Python wrappers inside mxfp4.linear
+    # would otherwise break it into several ("VllmBackend can only be called once").
+    y = torch.ops.lumenrl.mxfp4_linear(x, self._mxfp4_w, self._mxfp4_s, self._mxfp4_resq)
     return y if self.bias is None else y + self.bias
 
 

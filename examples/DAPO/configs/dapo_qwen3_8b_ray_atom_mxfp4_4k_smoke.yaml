@@ -48,7 +48,7 @@ policy:
       engine_kwargs:
         enforce_eager: false
         compilation_config:
-          level: 0
+          level: 3
           cudagraph_capture_sizes: [1, 2, 4, 8, 16, 24, 32, 48, 64]
     vllm_cfg:
       transport: ray_http
