@@ -18,6 +18,8 @@ def main():
             "num_first_layers_in_bf16": 0,
             "num_last_layers_in_bf16": 4,
             "moe_experts": True,
+            "fp4_only": True,
+            "bf16_modules": json.loads(os.getenv("TEST_BF16_MODULES", "[]")),
         }
     )
     import aiter
@@ -31,6 +33,10 @@ def main():
         tensor_parallel_size=1,
         gpu_memory_utilization=0.65,
         enforce_eager=False,
+        compilation_config={
+            "level": int(os.getenv("TEST_COMPILE_LEVEL", "3")),
+            "cudagraph_capture_sizes": list(range(1, 9)),
+        },
         max_num_batched_tokens=2048,
         max_num_seqs=8,
         max_model_len=1536,
@@ -43,7 +49,7 @@ def main():
         },
     )
     atom_routes.bind_outputs(engine)
-    with open('/shm/math500.jsonl') as source:
+    with open("/shm/math500.jsonl") as source:
         rows = [json.loads(line) for line in source][:8]
     prompts = [
         engine.tokenizer.encode(

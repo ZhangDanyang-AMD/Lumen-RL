@@ -673,6 +673,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                     attn_linear_recipe=(str(ec.get("mxfp4_attn_linear_recipe") or "") or None),
                     num_last_layers_bf16=int(ec.get("mxfp4_num_last_layers_bf16") or 0),
                     moe_resq=bool(ec.get("mxfp4_moe_resq", False)),
+                    bf16_modules=tuple(ec.get('mxfp4_bf16_modules') or ()),
                     mori_current_stream=bool(ec.get("mxfp4_moe_mori_current_stream", True)),
                 )
                 self._mxfp4_moe_recipe = _mxfp4_recipe
@@ -2085,6 +2086,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                         dp,
                         loss_agg_mode,
                         global_batch_size,
+                        defer_metrics=getattr(self, '_local_varlen', False),
                     )
                     if loss is None:
                         continue
@@ -2148,6 +2150,11 @@ class MegatronNativeEngine(MegatronBaseEngine):
             loss_accum += agg["loss"]; n_rows += agg["n"]
             ppo_kl_sum += agg["ppo_kl_sum"]; ppo_kl_tok += agg["ppo_kl_tok"]
             rc_kl_sum += agg["rc_kl_sum"]; rc_kl_tok += agg["rc_kl_tok"]
+        if torch.is_tensor(loss_accum):
+            totals = (loss_accum, ppo_kl_sum, ppo_kl_tok, rc_kl_sum, rc_kl_tok)
+            loss_accum, ppo_kl_sum, ppo_kl_tok, rc_kl_sum, rc_kl_tok = torch.stack([
+                v if torch.is_tensor(v) else loss_accum.new_tensor(v) for v in totals
+            ]).tolist()
         metrics = {
             "loss": loss_accum / max(1, n_rows),
             "lr": lr,
@@ -2208,8 +2215,10 @@ class MegatronNativeEngine(MegatronBaseEngine):
         self.module.eval()
         _mem_diag_begin("log_probs", mbs)
 
-        lp_out = torch.zeros(B, S, dtype=torch.float32)
-        ent_out = torch.zeros(B, S, dtype=torch.float32) if want_ent else None
+        # Batched THD logprobs: do not synchronize the CPU once per sequence.
+        out_device = 'cuda' if getattr(self, '_local_varlen', False) else 'cpu'
+        lp_out = torch.zeros(B, S, dtype=torch.float32, device=out_device)
+        ent_out = torch.zeros_like(lp_out) if want_ent else None
 
         if num_mb > 0:
             data_iter = iter(mbs)
@@ -2230,7 +2239,7 @@ class MegatronNativeEngine(MegatronBaseEngine):
                             training=False,
                             want_entropy=want_ent,
                         )
-                        res.append((r, start, L, tok_lp.cpu(), ent.cpu() if ent is not None else None))
+                        res.append((r, start, L, tok_lp.to(out_device), ent.to(out_device) if ent is not None else None))
                     return res
 
                 return out, collect
@@ -2267,9 +2276,9 @@ class MegatronNativeEngine(MegatronBaseEngine):
                         ent_out[r, start:start + L - 1] = ent
         self.module.train()
         _mem_diag_end("log_probs")
-        tensors = {"log_probs": lp_out, "input_ids": batch["input_ids"]}
+        tensors = {"log_probs": lp_out.cpu(), "input_ids": batch["input_ids"]}
         if want_ent:
-            tensors["entropy"] = ent_out
+            tensors["entropy"] = ent_out.cpu()
         return DataProto(tensors=tensors, meta=dict(batch.meta))
 
     # ---- native Megatron distributed checkpoint (sharded, resharding-capable) ----

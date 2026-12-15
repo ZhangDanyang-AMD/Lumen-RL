@@ -102,6 +102,7 @@ def apply_mxfp4_moe_training(
     num_last_layers_bf16: int = 0,
     mori_current_stream: bool = True,
     moe_resq: bool = False,
+    bf16_modules: tuple[str, ...] = (),
 ) -> int:
     """Swap Megatron ``MoELayer.experts`` for Sonic MXFP4 experts; return count swapped.
 
@@ -159,7 +160,7 @@ def apply_mxfp4_moe_training(
             )
         attn_count = 0
         if attn and attn != "bf16":
-            attn_count = _install_attn_linears(model, attn)
+            attn_count = _install_attn_linears(model, attn, bf16_modules)
     finally:
         if hide:
             decoder.layers = layers_full
@@ -180,7 +181,7 @@ _TE_LINEARS = ("TELayerNormColumnParallelLinear", "TERowParallelLinear")
 _ATTN_WRAPPABLE = _TE_LINEARS + _LOCAL_LINEARS
 
 
-def _install_attn_linears(model: nn.Module, recipe: str) -> int:
+def _install_attn_linears(model: nn.Module, recipe: str, bf16_modules: tuple[str, ...]) -> int:
     """Route attention qkv/proj through MXFP4 a4w4 on the visible decoder layers.
 
     Dispatches on the linear type: Megatron local-spec Column/RowParallelLinear use
@@ -199,7 +200,9 @@ def _install_attn_linears(model: nn.Module, recipe: str) -> int:
     # actor's attention matches the rollout's MXFP4ModelRunner. (PR#39's local-spec installer is a
     # plain a4w4 without ResQ.)
     if any(k in _ATTN_WRAPPABLE for k in kinds):
-        return _install_te_mxfp4_attention(model)
+        return _install_te_mxfp4_attention(model, bf16_modules)
+    if bf16_modules:
+        raise ValueError('Cannot honor MXFP4 projection exclusions on unsupported attention linears')
     try:
         from lumen.modules.mxfp4_attention_linear import install_mxfp4_attention_linears
 
@@ -234,7 +237,7 @@ def _resolve_attn_linear_op():
         return "sonic", (_MXFP4LinearFn, _WeightPackCache)
 
 
-def _install_te_mxfp4_attention(model: nn.Module) -> int:
+def _install_te_mxfp4_attention(model: nn.Module, bf16_modules: tuple[str, ...] = ()) -> int:
     """Wrap TE attention linears so their GEMM runs in MXFP4 a4w4.
 
     TELayerNormColumnParallelLinear fuses an (RMS)LayerNorm before a column-parallel
@@ -245,6 +248,9 @@ def _install_te_mxfp4_attention(model: nn.Module) -> int:
     """
     import torch
 
+    from lumenrl.quantization.mxfp4_config import MXFP4Config
+
+    selection = MXFP4Config(moe_experts=True, bf16_modules=bf16_modules)
     kind, ops = _resolve_attn_linear_op()
 
     def _wrap(lin: nn.Module, with_norm: bool) -> bool:
@@ -286,8 +292,9 @@ def _install_te_mxfp4_attention(model: nn.Module) -> int:
         attn = getattr(layer, "self_attention", None)
         if attn is None:
             continue
-        count += int(_wrap(getattr(attn, "linear_qkv", None), with_norm=True))
-        count += int(_wrap(getattr(attn, "linear_proj", None), with_norm=False))
+        for name in ('linear_qkv', 'linear_proj'):
+            if selection.is_quantized_module(name):
+                count += int(_wrap(getattr(attn, name, None), with_norm=name == 'linear_qkv'))
     logger.info("MXFP4 MoE: wrapped %d TE attention linears for a4w4 (op=%s, resq=%s)",
                 count, kind, os.environ.get("LUMEN_ATTN_RESQ", "1") != "0")
     return count

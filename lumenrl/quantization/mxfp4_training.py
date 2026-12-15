@@ -6,7 +6,7 @@ import logging
 from types import MethodType
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 from lumenrl.quantization.mxfp4 import MXFP4Linear
 from lumenrl.quantization.mxfp4_config import MXFP4Config
@@ -36,16 +36,16 @@ def apply_mxfp4_training(model: nn.Module, cfg: MXFP4Config) -> nn.Module:
     for idx, layer in enumerate(layers):
         if not cfg.is_quantized_layer(idx, len(layers)):
             continue
-        for mod in layer.modules():
-            if isinstance(mod, nn.Linear):
+        for name, mod in layer.named_modules():
+            if isinstance(mod, nn.Linear) and cfg.is_quantized_module(name):
                 if mod.in_features % 32 or mod.out_features % 32:
                     raise ValueError(f"MXFP4 needs dims divisible by 32, got {tuple(mod.weight.shape)}")
                 mod._mxfp4_resq = cfg.resq == "act"
                 mod.forward = MethodType(_mxfp4_forward, mod)
                 n += 1
     logger.info(
-        "MXFP4 actor: %d linears in %d/%d layers (resq=%s, bf16 first=%d last=%d)",
+        "MXFP4 actor: %d linears in %d/%d layers (resq=%s, bf16 first=%d last=%d, bf16 modules=%s)",
         n, sum(cfg.is_quantized_layer(i, len(layers)) for i in range(len(layers))), len(layers),
-        cfg.resq, cfg.num_first_layers_in_bf16, cfg.num_last_layers_in_bf16,
+        cfg.resq, cfg.num_first_layers_in_bf16, cfg.num_last_layers_in_bf16, list(cfg.bf16_modules),
     )
     return model

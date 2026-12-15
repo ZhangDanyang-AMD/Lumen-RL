@@ -69,7 +69,18 @@ def _operands(x2: torch.Tensor, resq: bool) -> tuple[torch.Tensor, torch.Tensor]
     return resq_quantize(x2)
 
 
+def _use_dual_a(m: int, n: int, k: int) -> bool:
+    """Select measured Qwen3-A3B projection shapes; keep the original path elsewhere."""
+    return ((n, k) == (5120, 2048) and (m == 1 or m == 128 or m == 6144)) or (
+        (n, k) == (2048, 4096) and m == 128
+    )
+
+
 def _gemm_operands(p, s, w, w_scale, m: int, dtype: torch.dtype) -> torch.Tensor:
+    if p.shape[0] != m and dtype == torch.bfloat16 and _use_dual_a(m, w.shape[0], w.shape[1] * 2):
+        from lumenrl.quantization.mxfp4_kernels import resq_gemm
+
+        return resq_gemm(p[:m], p[m:], w, s[:m], s[m:], w_scale)
     y = gemm(p, s, w, w_scale)
     if p.shape[0] == m:
         return y.to(dtype)
@@ -119,7 +130,9 @@ class MXFP4Linear(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, dy: torch.Tensor):
-        from aiter.ops.triton.quant.dequant_hadamard_quant_mxfp4 import dequant_hadamard_quant_mxfp4
+        from aiter.ops.triton.quant.dequant_hadamard_quant_mxfp4 import (
+            dequant_hadamard_quant_mxfp4,
+        )
         from aiter.ops.triton.quant.fused_quant_transpose_hadamard_mxfp4 import (
             fused_quant_transpose_hadamard_mxfp4,
         )

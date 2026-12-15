@@ -33,6 +33,7 @@ if [[ $mode == train ]]; then
         -e CUDA_DEVICE_MAX_CONNECTIONS=1 -e RAY_DEDUP_LOGS=0 -e LUMENRL_FP32_MOE_ROUTER=0 \
         -e RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES=1 -e RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES=1 \
         -e RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 -e ATOM_DISABLE_VLLM_PLUGIN=1 -e TORCHDYNAMO_DISABLE=1 \
+        -e DENSE_REUSE="${DENSE_REUSE:-0}" -e BF16_MODULES="${BF16_MODULES:-[]}" \
         -e ATOM_R3="${ATOM_R3:-0}" -e LUMENRL_LOCAL_VARLEN="${LUMENRL_LOCAL_VARLEN:-0}" -e ACTOR_BUDGET="${ACTOR_BUDGET:-8192}" \
         -e RESQ_GRAPH="${RESQ_GRAPH:-0}" -e STEPS="${STEPS:-1000}" --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
             export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
@@ -49,11 +50,19 @@ if [[ $mode == train ]]; then
                 [[ $LUMENRL_LOCAL_VARLEN == 1 ]] || exit 2
                 packed+=(moe.r3.enabled=true moe.r3.rollout_replay=true moe.r3.replay_mode=hard_assignment logger.wandb.name=qwen3-30b-a3b-moeresq-atom-r3-tis)
             fi
+            if [[ $DENSE_REUSE == 1 ]]; then
+                eager=false
+                packed+=(quantization.rollout.mxfp4_fp4_only=true
+                        "quantization.rollout.mxfp4_bf16_modules=$BF16_MODULES"
+                        policy.generation.atom_cfg.engine_kwargs.compilation_config.level=3
+                        "policy.generation.atom_cfg.engine_kwargs.compilation_config.cudagraph_capture_sizes=[1,2,3,4,5,6,7,8]")
+            fi
             exec python -u -m lumenrl.trainer.main --config examples/DAPO/configs/dapo_qwen3moe_a3b_ray_atom_mxfp4_moe_resq.yaml "num_training_steps=$STEPS" "policy.generation.vllm_cfg.enforce_eager=$eager" "${packed[@]}" > /shm/dual_rl_$(date +%s).log 2>&1'
     exit
 fi
 args+=(--entrypoint python -e RESQ_GRAPH)
 if [[ $mode == routes ]]; then
+    args+=(-e TEST_COMPILE_LEVEL -e TEST_BF16_MODULES)
     command=("$base/check_atom_r3.py")
 elif [[ $mode == check ]]; then
     command=("$base/check_flydsl_resq.py")

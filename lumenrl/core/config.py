@@ -604,6 +604,8 @@ class RolloutQuantConfig:
     # weights + MXFP4 activations; ResQ on both FC1/FC2 when mxfp4_resq="act"). The router and
     # the bf16 keep-out layers are never quantized.
     mxfp4_moe_experts: bool = False
+    mxfp4_bf16_modules: list[str] = field(default_factory=list)
+    mxfp4_fp4_only: bool = False  # Recreate BF16 landing buffers only during full sync.
 
 
 @dataclass

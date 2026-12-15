@@ -326,6 +326,7 @@ class LumenActorWorker(BaseWorker):
                 # receives them silently trains in BF16 while the run is labelled MXFP4.
                 "mxfp4_moe_expert_recipe": meg_cfg.get("mxfp4_moe_expert_recipe", None),
                 "mxfp4_attn_linear_recipe": meg_cfg.get("mxfp4_attn_linear_recipe", None),
+                "mxfp4_bf16_modules": get_nested_config(self.config, "quantization", "rollout", "mxfp4_bf16_modules", default=[]),
                 "mxfp4_num_last_layers_bf16": meg_cfg.get("mxfp4_num_last_layers_bf16", 0),
                 "mxfp4_moe_resq": bool(meg_cfg.get("mxfp4_moe_resq", False)),
                 "mxfp4_moe_mori_current_stream": meg_cfg.get("mxfp4_moe_mori_current_stream", True),

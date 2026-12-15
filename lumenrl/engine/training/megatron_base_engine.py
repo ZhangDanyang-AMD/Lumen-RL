@@ -359,6 +359,8 @@ class MegatronBaseEngine(BaseEngine):
         dp,
         loss_agg_mode,
         global_batch_size,
+        *,
+        defer_metrics: bool = False,
     ):
         """DAPO/PG loss + PPO-KL metrics for one sequence, given its (grad-carrying)
         per-token log-prob ``token_lp`` [1, Lm]. Returns ``(loss_tensor|None, stats|None)``.
@@ -440,15 +442,17 @@ class MegatronBaseEngine(BaseEngine):
         if kl_c > 0.0 and ref_lp is not None:
             loss = loss + kl_c * kl_penalty(token_lp, ref_lp, mask=mask)
 
-        stats = {"loss": float(loss.detach()), "ppo_kl_sum": 0.0, "ppo_kl_tok": 0.0,
+        # Keep packed-row reductions on the device until after the update.
+        scalar = torch.Tensor.detach if defer_metrics else float
+        stats = {"loss": scalar(loss.detach()), "ppo_kl_sum": 0.0, "ppo_kl_tok": 0.0,
                  "rc_kl_sum": 0.0, "rc_kl_tok": 0.0}
         if mask is not None:
             with torch.no_grad():
-                tok = float(mask.sum())
-                stats["ppo_kl_sum"] = float(((old_lp - token_lp) * mask).sum())
+                tok = scalar(mask.sum())
+                stats["ppo_kl_sum"] = scalar(((old_lp - token_lp) * mask).sum())
                 stats["ppo_kl_tok"] = tok
                 if rlp is not None:
-                    stats["rc_kl_sum"] = float(((rlp - token_lp) * mask).sum())
+                    stats["rc_kl_sum"] = scalar(((rlp - token_lp) * mask).sum())
                     stats["rc_kl_tok"] = tok
         return loss, stats
 

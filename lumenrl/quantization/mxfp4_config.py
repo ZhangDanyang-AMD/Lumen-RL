@@ -8,6 +8,10 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 RESQ_MODES = ("none", "act")
+FUSED_MODULES = ('qkv_proj', 'o_proj', 'gate_up_proj', 'down_proj')
+_TO_FUSED = {'q_proj': 'qkv_proj', 'k_proj': 'qkv_proj', 'v_proj': 'qkv_proj',
+             'gate_proj': 'gate_up_proj', 'up_proj': 'gate_up_proj',
+             'linear_qkv': 'qkv_proj', 'linear_proj': 'o_proj'}
 ROLLOUT_ENV = "LUMENRL_ROLLOUT_MXFP4"
 _LAYER_RE = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 
@@ -18,7 +22,7 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
         return obj.get(key, default)
     try:
-        return obj[key] if key in obj else default
+        return obj.get(key, default)
     except TypeError:
         return getattr(obj, key, default)
 
@@ -31,8 +35,14 @@ class MXFP4Config:
     num_first_layers_in_bf16: int = 0
     num_last_layers_in_bf16: int = 0
     moe_experts: bool = False
+    bf16_modules: tuple[str, ...] = ()
+    fp4_only: bool = False
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, 'bf16_modules', tuple(self.bf16_modules))
+        allowed = FUSED_MODULES[:2] if self.moe_experts else FUSED_MODULES
+        if set(self.bf16_modules) - set(allowed):
+            raise ValueError(f'mxfp4_bf16_modules takes {allowed}, got {self.bf16_modules}')
         if self.resq not in RESQ_MODES:
             raise ValueError(f"mxfp4_resq must be one of {RESQ_MODES}, got {self.resq!r}")
         if self.training and not self.rollout:
@@ -55,10 +65,17 @@ class MXFP4Config:
             num_first_layers_in_bf16=keep_out("num_first_layers_in_bf16"),
             num_last_layers_in_bf16=keep_out("num_last_layers_in_bf16"),
             moe_experts=bool(_get(rollout, "mxfp4_moe_experts", False)),
+            bf16_modules=tuple(_get(rollout, 'mxfp4_bf16_modules', None) or ()),
+            fp4_only=bool(_get(rollout, 'mxfp4_fp4_only', False)),
         )
 
     def is_quantized_layer(self, idx: int, num_layers: int) -> bool:
         return self.num_first_layers_in_bf16 <= idx < num_layers - self.num_last_layers_in_bf16
+
+    def is_quantized_module(self, name: str) -> bool:
+        """Apply ATOM fused projection names to HF and Megatron linears alike."""
+        leaf = name.rsplit('.', 1)[-1]
+        return _TO_FUSED.get(leaf, leaf) not in self.bf16_modules
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))

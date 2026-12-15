@@ -1,8 +1,7 @@
 """ATOM ModelRunner with native MXFP4 decoder linears.
 
-Weights stay BF16 parameters, so ATOM's loader and every weight-sync path
-write them unchanged. Each targeted linear keeps a packed FP4 shadow that is
-requantized in place after a sync completes (CUDA graphs keep their pointers).
+Keep stable FP4 storage across graph replays. In FP4-only mode, BF16
+parameters retain their identity but own storage only during a full reload.
 """
 
 from __future__ import annotations
@@ -21,10 +20,21 @@ from lumenrl.quantization.mxfp4_config import ROLLOUT_ENV, MXFP4Config, layer_in
 logger = logging.getLogger("atom")
 
 
+@torch.library.custom_op('lumenrl::mxfp4_linear', mutates_args=())
+def _mxfp4_linear_op(x: torch.Tensor, w: torch.Tensor, s: torch.Tensor, resq: bool) -> torch.Tensor:
+    return mxfp4.linear(x, w, s, resq)
+
+
+@_mxfp4_linear_op.register_fake
+def _linear_fake(x, w, s, resq):
+    return x.new_empty((*x.shape[:-1], w.shape[0]))
+
+
 def _forward(self, x, x_scale=None, otype=None, out=None):
     if x_scale is not None or out is not None:
         raise ValueError(f"{self.prefix}: MXFP4 linear takes BF16 input without out=")
-    y = mxfp4.linear(x, self._mxfp4_w, self._mxfp4_s, self._mxfp4_resq)
+    op = torch.ops.lumenrl.mxfp4_linear if torch.compiler.is_compiling() else mxfp4.linear
+    y = op(x, self._mxfp4_w, self._mxfp4_s, self._mxfp4_resq)
     return y if self.bias is None else y + self.bias
 
 
@@ -52,6 +62,7 @@ class MXFP4ModelRunner(RLHFModelRunner):
         names = [n for n, m in model.named_modules() if isinstance(m, LinearBase) and layer_index(n) is not None]
         num_layers = 1 + max(layer_index(n) for n in names)
         self._mxfp4_linears = []
+        self._landing = {}
         self._flydsl_experts = {}
         n_router_skipped = 0
         for name, mod in model.named_modules():
@@ -64,6 +75,8 @@ class MXFP4ModelRunner(RLHFModelRunner):
             if _is_moe_router(name):
                 n_router_skipped += 1
                 continue
+            if not cfg.is_quantized_module(name):
+                continue
             w = mod.weight
             if w.dtype != torch.bfloat16 or w.dim() != 2 or getattr(mod, "is_output_padded", False) or getattr(w, "is_shuffled", False):
                 raise ValueError(f"{name}: MXFP4 rollout needs an unpadded row-major BF16 weight")
@@ -71,6 +84,10 @@ class MXFP4ModelRunner(RLHFModelRunner):
             mod._mxfp4_resq = cfg.resq == "act"
             mod.forward = MethodType(_forward, mod)
             self._mxfp4_linears.append(mod)
+            if cfg.fp4_only:
+                self._landing[name + '.weight'] = (w, w.shape)
+                w.data = w.new_empty(0)
+        logger.info('MXFP4 BF16 keep-outs=%s, released %d landing buffers', cfg.bf16_modules, len(self._landing))
         logger.info(
             "%s: MXFP4 rollout on %d dense linears (resq=%s, %d layers); %d MoE routers kept bf16; "
             "moe_experts=%s",
@@ -152,11 +169,24 @@ class MXFP4ModelRunner(RLHFModelRunner):
             self._sync.credit(dst)
         return "updated"
 
+    def _open_sync(self):
+        if getattr(self, '_sync', None) is None:
+            for param, shape in self._landing.values():
+                if not param.numel():
+                    param.data = param.new_empty(shape)
+        return super()._open_sync()
+
     def _complete_sync(self, require_full, clear_kv_cache=True):
+        if self._landing:
+            missing = self._sync.missing({key: val[0] for key, val in self._landing.items()})
+            if missing:
+                raise RuntimeError(f'FP4-only reload needs every projection: missing {missing[:3]}')
         super()._complete_sync(require_full, clear_kv_cache)
         with torch.no_grad():
             for mod in self._mxfp4_linears:
                 p, s = mxfp4.quantize(mod.weight.data)
                 mod._mxfp4_w.copy_(p)
                 mod._mxfp4_s.copy_(s)
+            for param, _ in self._landing.values():
+                param.data = param.new_empty(0)
         torch.cuda.synchronize(self.device)
