@@ -594,6 +594,10 @@ class RolloutQuantConfig:
     # precision=mxfp4 (ATOM only): W1x32/A1x32 MXFP4 GEMMs. "act" adds the ResQ
     # activation residual Q(x - dQ(Q(x))) @ W through a second FP4 pass.
     mxfp4_resq: str = "none"  # "none" | "act"
+    # precision=mxfp4: projections kept BF16 inside the MXFP4 layers, by ATOM's
+    # fused name ("qkv_proj", "o_proj", "gate_up_proj", "down_proj"). The actor
+    # follows the same list (q/k/v_proj, gate/up_proj map to the fused names).
+    mxfp4_bf16_modules: list[str] = field(default_factory=list)
 
 
 @dataclass

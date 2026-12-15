@@ -80,6 +80,8 @@ class MXFP4ModelRunner(RLHFModelRunner):
             idx = layer_index(name)
             if not isinstance(mod, LinearBase) or idx is None or not cfg.is_quantized_layer(idx, num_layers):
                 continue
+            if not cfg.is_quantized_module(name):
+                continue  # BF16 keep-out (quantization.rollout.mxfp4_bf16_modules)
             w = mod.weight
             if w.dtype != torch.bfloat16 or w.dim() != 2 or getattr(mod, "is_output_padded", False) or getattr(w, "is_shuffled", False):
                 raise ValueError(f"{name}: MXFP4 rollout needs an unpadded row-major BF16 weight")
@@ -91,8 +93,8 @@ class MXFP4ModelRunner(RLHFModelRunner):
             _free_weight(mod)  # FP4 shadow is the live weight now; BF16 is dead storage
             self._mxfp4_linears.append(mod)
         logger.info(
-            "%s: MXFP4 rollout on %d linears (resq=%s, %d layers), BF16 weights freed to FP4-only",
-            self.label, len(self._mxfp4_linears), cfg.resq, num_layers,
+            "%s: MXFP4 rollout on %d linears (resq=%s, %d layers, bf16 modules=%s), BF16 weights freed to FP4-only",
+            self.label, len(self._mxfp4_linears), cfg.resq, num_layers, list(cfg.bf16_modules),
         )
         return model
 
