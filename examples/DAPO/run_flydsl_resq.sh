@@ -29,7 +29,7 @@ if [[ $mode == longrun ]]; then
         --tmpfs /tmp:rw,size=32g --device=/dev/kfd --device=/dev/dri --group-add=109 --group-add=44 \
         -e GPU_ARCHS=gfx950 -e HOME=/tmp -e AITER_JIT_DIR=/shm/aiter-jit-rl \
         -e TORCH_EXTENSIONS_DIR=/shm/torch -e TRITON_CACHE_DIR=/shm/triton \
-        -e DATA_ROOT=/shm -e SCRATCH_ROOT=/shm \
+        -v "${SCRATCH_HOST:-$root}:/scratch" -e DATA_ROOT=/shm -e SCRATCH_ROOT=/scratch \
         -e WANDB_MODE=offline -e WANDB_DIR=/shm/wandb -e WANDB_SILENT=true \
         -e HF_HOME=/shm/hfcache -e HF_HUB_OFFLINE=1 -e TOKENIZERS_PARALLELISM=false \
         -e NCCL_TIMEOUT=7200 -e NCCL_CUMEM_ENABLE=0 -e HIP_FORCE_DEV_KERNARG=1 -e HSA_NO_SCRATCH_RECLAIM=1 \
@@ -40,7 +40,7 @@ if [[ $mode == longrun ]]; then
         -e EXTRA_OVERRIDE="${EXTRA_OVERRIDE:-}" -e STEPS="${STEPS:-1000}" \
         --workdir /shm/Lumen-RL "${args[@]}" --entrypoint bash "$image" -lc '
             export PYTHONPATH=/shm/Lumen-RL/examples/DAPO/atom_aiter_shim:/shm/Lumen-RL:${PYTHONPATH:-}:/shm/pydeps
-            mkdir -p /shm/wandb /shm/ckpts /shm/data_cached/qwen3-8b-maxprompt1024
+            mkdir -p /shm/wandb /scratch/ckpts /shm/data_cached/qwen3-8b-maxprompt1024
             ln -sf /shm/data/DAPO-Math-17k/data/dapo-math-17k.parquet /shm/data_cached/qwen3-8b-maxprompt1024/dapo-math-17k.filtered.parquet
             ln -sf /shm/data/AIME-2024/data/aime-2024.parquet /shm/data_cached/qwen3-8b-maxprompt1024/aime-2024.filtered.parquet
             extra=()
