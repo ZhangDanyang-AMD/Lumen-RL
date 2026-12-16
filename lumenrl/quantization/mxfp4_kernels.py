@@ -158,7 +158,9 @@ def resq_gemm(
              "num_warps", "num_stages", "waves_per_eu", "matrix_instr_nonkdim", "cache_modifier")
     kw = {k: cfg[k] for k in _KEYS if k in cfg}
 
-    wt = w.T.contiguous()
+    # The kernel accepts both weight strides; keep a view to avoid copying
+    # the packed weight on every forward, including CUDA graph replay.
+    wt = w.T
     y = torch.empty((M, N), dtype=dtype, device=a_main.device)
     grid = lambda META: (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
     _resq_gemm_kernel[grid](

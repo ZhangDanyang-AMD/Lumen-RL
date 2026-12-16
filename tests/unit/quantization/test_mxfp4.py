@@ -69,6 +69,43 @@ def test_resq_single_gemm_matches_two_passes() -> None:
 
 
 @gpu
+@pytest.mark.parametrize("m", [1, 77, 256])
+def test_resq_gemm_reuses_packed_weight_storage(monkeypatch, m: int) -> None:
+    """ResQ must pass a weight view to the kernel without changing its result."""
+    from lumenrl.quantization import mxfp4
+    from lumenrl.quantization import mxfp4_kernels as kernels
+
+    torch.manual_seed(0)
+    x = torch.randn(m, 1024, device="cuda", dtype=torch.bfloat16)
+    w = torch.randn(512, 1024, device="cuda", dtype=torch.bfloat16) * 0.02
+    wp, ws = mxfp4.quantize(w)
+    p, s = kernels.resq_quantize(x)
+    expected = mxfp4._gemm_operands(p, s, wp, ws, m, x.dtype)
+    kernel = kernels._resq_gemm_kernel
+    calls = []
+
+    class CheckedLauncher:
+        def __getitem__(self, grid):
+            launch = kernel[grid]
+
+            def checked(*args, **kwargs):
+                weight_view = args[2]
+                assert weight_view.data_ptr() == wp.data_ptr()
+                assert weight_view.shape == wp.T.shape
+                assert weight_view.stride() == wp.T.stride()
+                calls.append(True)
+                return launch(*args, **kwargs)
+
+            return checked
+
+    monkeypatch.setattr(kernels, "_resq_gemm_kernel", CheckedLauncher())
+    actual = kernels.resq_gemm(p[:m], p[m:], wp, s[:m], s[m:], ws)
+    torch.cuda.synchronize()
+    assert calls == [True]
+    assert _rrmse(actual, expected) < 1e-3
+
+
+@gpu
 @pytest.mark.parametrize("m,k", [(1, 4096), (77, 1024), (300, 12288)])
 def test_resq_kernel_matches_unfused(m: int, k: int) -> None:
     from lumenrl.quantization import mxfp4
