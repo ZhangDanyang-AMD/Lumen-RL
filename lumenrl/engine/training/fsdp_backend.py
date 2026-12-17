@@ -234,9 +234,27 @@ def _load_hf_model(model_name: str, torch_dtype: torch.dtype = torch.bfloat16) -
     model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
     _unify_param_dtype(model, torch_dtype, rank)
 
+    try:
+        from lumenrl.engine.training.packing import patch_lm_head_for_packing
+        patch_lm_head_for_packing(model)
+    except Exception as exc:
+        logger.warning("Chunked lm_head patch skipped: %s", exc)
+
     model.gradient_checkpointing_enable(
         gradient_checkpointing_kwargs={"use_reentrant": False},
     )
+    # Selective activation checkpointing: with chunked lm_head + compact FP4
+    # saved activations, keeping every N-th layer uncheckpointed saves half of
+    # recompute forwards while keeping peak VRAM well below baseline.
+    ckpt_stride = int(os.environ.get("LUMENRL_GRAD_CKPT_STRIDE", "1") or 1)
+    if ckpt_stride > 1:
+        for mod in model.modules():
+            if hasattr(mod, "layers") and isinstance(mod.layers, nn.ModuleList):
+                for idx, layer in enumerate(mod.layers):
+                    if idx % ckpt_stride != 0 and hasattr(layer, "gradient_checkpointing"):
+                        layer.gradient_checkpointing = False
+                logger.info("[rank %d] Selective gradient checkpointing enabled (stride=%d)", rank, ckpt_stride)
+                break
 
     # MoE only: a BF16 router makes top-k expert selection disagree with the
     # rollout engine on ~6% of (token, layer) decisions, which shows up as a

@@ -728,14 +728,18 @@ class RLTrainer:
         if want_lp:
             rollout_lp = torch.zeros((b, max_len - 1), dtype=torch.float32)
             for i, s in enumerate(seqs_tok):
-                start = max_len - len(s)
-                # response log-probs align to target positions after the prompt
-                resp_start = start + plens[i] - 1
                 lps = resp_lps[i]
-                for j, lp in enumerate(lps):
-                    col = resp_start + j
-                    if 0 <= col < max_len - 1:
-                        rollout_lp[i, col] = lp
+                if not lps:
+                    continue
+                start = max_len - len(s)
+                resp_start = start + plens[i] - 1
+                src_lo = max(0, -resp_start)
+                dst_lo = max(0, resp_start)
+                n_copy = min(len(lps) - src_lo, (max_len - 1) - dst_lo)
+                if n_copy > 0:
+                    rollout_lp[i, dst_lo : dst_lo + n_copy] = torch.tensor(
+                        lps[src_lo : src_lo + n_copy], dtype=torch.float32,
+                    )
 
         sequences = sequences.to(self._device)
         seq_mask = seq_mask.to(self._device)
@@ -803,7 +807,10 @@ class RLTrainer:
         if replicas == workers:
             return True
         tp = int(getattr(mgr, "tensor_parallel_size", 1) or 1)
-        return bool(getattr(self, "_ray_use_vllm", False)) and replicas * tp == workers
+        return (
+            bool(getattr(self, "_ray_use_vllm", False) or getattr(self, "_ray_use_atom", False))
+            and replicas * tp == workers
+        )
 
     def _sync_weights_ipc(self) -> None:
         """verl-aligned weight sync: wake weights -> ZMQ IPC -> wake KV cache.
@@ -2415,6 +2422,26 @@ class RLTrainer:
             (self._use_vllm or getattr(self, "_ray_use_atom", False))
             and self.config.policy.generation.vllm_cfg.calculate_log_probs
         )
+        want_r3 = bool(
+            getattr(self.config.moe.r3, "enabled", False)
+            or self._r3_rollout_replay
+        )
+
+        # Streaming dynamic-queue rollout for colocated Ray ATOM with filter_groups:
+        # dispatches whole prompt groups (n=g on one replica, sharing prompt prefill),
+        # balances load dynamically across all replicas (no straggler stall), and
+        # stops + aborts speculative tail groups as soon as a contiguous prefix
+        # 0..K-1 yields `train_prompts` valid groups (exact same prefix distribution
+        # as synchronous over-sampling, without wasting ~50% discarded completions).
+        if (
+            getattr(self, "_ray_use_atom", False)
+            and self._ray_rollout_mgr is not None
+            and not want_r3
+            and os.environ.get("LUMENRL_ATOM_STREAMING_ROLLOUT", "1") != "0"
+        ):
+            return self._collect_rollout_streaming_atom(
+                step, g, train_prompts, gen_prompts, max_rounds, want_lp,
+            )
 
         while kept_prompts < train_prompts and rounds < max_rounds:
             rounds += 1
@@ -2485,6 +2512,254 @@ class RLTrainer:
                 responses.append(self._tokenizer.decode(response_ids, skip_special_tokens=True))
 
         return sequences, seq_mask, prompt_lengths, rewards, responses, gts_exp, rollout_lp, ragged
+
+    def _collect_rollout_streaming_atom(
+        self,
+        step: int,
+        num_generations: int,
+        train_prompts: int,
+        gen_prompts: int,
+        max_rounds: int,
+        want_lp: bool,
+    ) -> tuple[
+        torch.Tensor, torch.Tensor, list[int], torch.Tensor,
+        list[str], list[str], torch.Tensor | None, dict[str, list[Any]],
+    ]:
+        """Exact-prefix streaming dynamic-queue rollout across ATOM replicas."""
+        import ray
+        from lumenrl.algorithms.dapo_sampling import filter_groups_keep_mask
+        from lumenrl.rewards.math_reward import compute_math_reward
+
+        g = int(num_generations)
+        vcfg = self.config.policy.generation.vllm_cfg
+        sp = self._ray_sampling_params(want_lp)
+        if getattr(self._ray_vllm_engine, "_sleeping", False):
+            logger.info("Ray rollout engine sleeping before generation; refreshing weights before wake.")
+            self._sync_weights_ipc()
+
+        servers = list(self._ray_rollout_mgr.servers)
+        num_servers = len(servers)
+        max_seqs = int(getattr(vcfg, "max_num_seqs", 64) or 64)
+        # Allow 1.5x group slot over-subscription because short completions in a
+        # group finish early while a few long tails remain, keeping all decode
+        # slots full and starting every needed group in wave 0.
+        per_server_cap = max(2, (max_seqs * 3) // (2 * max(1, g)))
+        max_total_prompts = max_rounds * gen_prompts
+
+        max_prompt_len = min(int(self.config.policy.max_total_sequence_length) // 2, 1024)
+        pad_id = self._tokenizer.pad_token_id or 0
+        max_resp_len = int(getattr(self.config.policy, "max_response_length", 0) or 0)
+
+        # Prompt cache fetched lazily in chunks from self._prompt_cursor
+        fetched_prompts: list[list[int]] = []
+        fetched_gts: list[str] = []
+
+        def _ensure_prompt(idx: int) -> bool:
+            while len(fetched_prompts) <= idx and len(fetched_prompts) < max_total_prompts:
+                chunk_n = min(gen_prompts, max_total_prompts - len(fetched_prompts))
+                ps, gs = self._get_prompts_range(self._prompt_cursor + len(fetched_prompts), chunk_n)
+                if not ps:
+                    break
+                enc = self._tokenizer(
+                    ps, add_special_tokens=False, truncation=True, max_length=max_prompt_len,
+                )["input_ids"]
+                fetched_prompts.extend(list(ids) for ids in enc)
+                fetched_gts.extend(gs)
+            return idx < len(fetched_prompts)
+
+        in_flight: dict[Any, tuple[int, int, str]] = {}  # ref -> (server_idx, prompt_idx, gid)
+        server_load = [0] * num_servers
+        server_gids: list[set[str]] = [set() for _ in range(num_servers)]
+        completed: dict[int, dict[str, Any]] = {}
+
+        next_idx = 0
+        known_valid = 0
+        known_invalid = 0
+        contig_end = 0
+        contig_valid = 0
+
+        def _should_dispatch_more() -> bool:
+            if contig_valid >= train_prompts or next_idx >= max_total_prompts:
+                return False
+            if not _ensure_prompt(next_idx):
+                return False
+            active_n = next_idx - len(completed)
+            n_done = len(completed)
+            # Smoothed validity rate estimate (prior ~0.67) + small safety margin
+            # so GPUs stay fed without blindly over-generating 2-3x prompts.
+            # Strong prior (~0.64 over 25 pseudo-groups) prevents early-finishing
+            # short degenerate completions from depressing est_rate and over-dispatching.
+            est_rate = (known_valid + 16.0) / (n_done + 25.0)
+            expected_valid = known_valid + active_n * est_rate
+            margin = 2.0
+            if expected_valid < train_prompts + margin:
+                return True
+            return active_n == 0
+
+        def _fill_servers() -> None:
+            nonlocal next_idx
+            while _should_dispatch_more():
+                # Pick the replica with the fewest active groups
+                best_s = min(range(num_servers), key=lambda s: server_load[s])
+                if server_load[best_s] >= per_server_cap:
+                    break
+                gid = f"s{step}-p{next_idx}"
+                ref = servers[best_s].generate_group.remote(
+                    gid, fetched_prompts[next_idx], g, sp,
+                )
+                in_flight[ref] = (best_s, next_idx, gid)
+                server_load[best_s] += 1
+                server_gids[best_s].add(gid)
+                next_idx += 1
+
+        _fill_servers()
+
+        while in_flight and contig_valid < train_prompts:
+            done_refs, _ = ray.wait(list(in_flight.keys()), num_returns=1)
+            for ref in done_refs:
+                s_idx, p_idx, gid = in_flight.pop(ref)
+                server_load[s_idx] -= 1
+                server_gids[s_idx].discard(gid)
+                outs = ray.get(ref)
+                gt = fetched_gts[p_idx]
+                gts_g = [gt] * g
+                token_lists = [list(o.get("token_ids", [])) for o in outs]
+                texts = self._tokenizer.batch_decode(token_lists, skip_special_tokens=True)
+                rewards_t, details = compute_math_reward(texts, gts_g)
+                accs_list = [1.0 if d["acc"] else 0.0 for d in details]
+                _, kept_u = filter_groups_keep_mask(accs_list, [0] * g)
+                is_valid = len(kept_u) > 0
+                if is_valid:
+                    known_valid += 1
+                else:
+                    known_invalid += 1
+                completed[p_idx] = {
+                    "prompt_ids": fetched_prompts[p_idx],
+                    "token_lists": token_lists,
+                    "logprobs": [o.get("logprobs") for o in outs] if want_lp else None,
+                    "texts": texts,
+                    "gt": gt,
+                    "rewards": rewards_t,
+                    "accs": accs_list,
+                    "details": details,
+                    "is_valid": is_valid,
+                }
+
+            while contig_end in completed and contig_valid < train_prompts:
+                if completed[contig_end]["is_valid"]:
+                    contig_valid += 1
+                contig_end += 1
+
+            if contig_valid >= train_prompts:
+                break
+            _fill_servers()
+
+        # Abort any speculative groups >= contig_end and drain all engines cleanly.
+        if in_flight:
+            abort_refs = []
+            for s_idx in range(num_servers):
+                if server_gids[s_idx]:
+                    abort_refs.append(servers[s_idx].abort_groups.remote(list(server_gids[s_idx])))
+                    server_gids[s_idx].clear()
+            if abort_refs:
+                ray.get(abort_refs)
+            in_flight.clear()
+
+        consumed_prompts = contig_end if contig_end > 0 else len(completed)
+        self._prompt_cursor += consumed_prompts
+
+        # Diagnostics over the exact evaluated prefix 0 .. consumed_prompts - 1
+        eval_indices = [i for i in range(consumed_prompts) if i in completed]
+        if not eval_indices:
+            raise RuntimeError("Streaming rollout produced no completed prompt groups.")
+
+        all_rewards = torch.cat([completed[i]["rewards"] for i in eval_indices], dim=0)
+        all_accs = [a for i in eval_indices for a in completed[i]["accs"]]
+        all_lens = [len(tl) for i in eval_indices for tl in completed[i]["token_lists"]]
+        all_details = [d for i in eval_indices for d in completed[i]["details"]]
+        total_n = len(all_lens)
+        acc_frac = sum(all_accs) / max(1, total_n)
+        cap_hits = sum(1 for ln in all_lens if max_resp_len > 0 and ln >= max_resp_len)
+        invalid_cnt = sum(1 for d in all_details if d.get("pred") == "[INVALID]")
+        valid_groups = [i for i in eval_indices if completed[i]["is_valid"]]
+
+        if self._rank == 0:
+            logger.info(
+                "Rollout reward: N=%d accuracy=%.4f mean=%.4f",
+                total_n, acc_frac, float(all_rewards.mean().item()),
+            )
+            logger.info(
+                "Rollout response diagnostics: tokens_mean=%.1f tokens_max=%d "
+                "cap_hits=%d/%d invalid_format=%d/%d",
+                sum(all_lens) / max(1, total_n),
+                max(all_lens, default=0),
+                cap_hits, total_n, invalid_cnt, total_n,
+            )
+            logger.info(
+                "[step %d] filter_groups round 1: kept %d/%d prompt groups (total %d/%d)",
+                step, len(valid_groups), len(eval_indices),
+                min(len(valid_groups), train_prompts), train_prompts,
+            )
+
+        if not valid_groups:
+            raise RuntimeError("filter_groups collected no valid groups; check data difficulty / max_num_gen_batches.")
+
+        chosen_groups = valid_groups[:train_prompts]
+        seqs_tok: list[list[int]] = []
+        prompt_lengths: list[int] = []
+        responses: list[str] = []
+        gts_exp: list[str] = []
+        resp_lps: list[list[float] | None] = []
+        chosen_rewards_list: list[torch.Tensor] = []
+
+        for gi in chosen_groups:
+            entry = completed[gi]
+            p_ids = entry["prompt_ids"]
+            plen = len(p_ids)
+            chosen_rewards_list.append(entry["rewards"])
+            for j in range(g):
+                g_ids = entry["token_lists"][j]
+                seqs_tok.append(p_ids + g_ids)
+                prompt_lengths.append(plen)
+                responses.append(entry["texts"][j])
+                gts_exp.append(entry["gt"])
+                if want_lp:
+                    lps = entry["logprobs"][j] if entry["logprobs"] is not None else None
+                    resp_lps.append(lps if lps is not None else [0.0] * len(g_ids))
+
+        b = len(seqs_tok)
+        max_len = max(len(s) for s in seqs_tok)
+        sequences = torch.full((b, max_len), pad_id, dtype=torch.long)
+        seq_mask = torch.zeros((b, max_len), dtype=torch.long)
+        for i, s in enumerate(seqs_tok):
+            start = max_len - len(s)
+            sequences[i, start:] = torch.tensor(s, dtype=torch.long)
+            seq_mask[i, start:] = 1
+
+        rollout_lp = None
+        if want_lp:
+            rollout_lp = torch.zeros((b, max_len - 1), dtype=torch.float32)
+            for i, s in enumerate(seqs_tok):
+                lps = resp_lps[i]
+                if not lps:
+                    continue
+                start = max_len - len(s)
+                resp_start = start + prompt_lengths[i] - 1
+                src_lo = max(0, -resp_start)
+                dst_lo = max(0, resp_start)
+                n_copy = min(len(lps) - src_lo, (max_len - 1) - dst_lo)
+                if n_copy > 0:
+                    rollout_lp[i, dst_lo : dst_lo + n_copy] = torch.tensor(
+                        lps[src_lo : src_lo + n_copy], dtype=torch.float32,
+                    )
+
+        sequences = sequences.to(self._device)
+        seq_mask = seq_mask.to(self._device)
+        rewards = torch.cat(chosen_rewards_list, dim=0).to(self._device)
+        if rollout_lp is not None:
+            rollout_lp = rollout_lp.to(self._device)
+
+        return sequences, seq_mask, prompt_lengths, rewards, responses, gts_exp, rollout_lp, {}
 
     def _set_reshard(self, reshard: bool) -> None:
         """Toggle FSDP2 reshard_after_forward on the actor model."""
@@ -3958,6 +4233,33 @@ class RLTrainer:
             start = end
         return metrics
 
+    def _can_fuse_old_log_probs_into_update(self, rc_cfg: Any) -> bool:
+        """True when ``update_policy`` executes a single on-policy optimizer step
+        on ``fsdp2`` with no sequence-level rejection sampling / batch-norm IS /
+        KL-in-reward, so ``token_log_probs.detach()`` inside ``update_policy`` is
+        mathematically identical to a separate ``compute_log_probs`` pass."""
+        if os.environ.get("LUMENRL_FUSE_ONPOLICY_OLD_LP", "1") == "0":
+            return False
+        if str(getattr(self.config.policy, "training_backend", "")).lower() != "fsdp2":
+            return False
+        if self._ref_wg is not None or self._r3_print_train_rollout_mismatch:
+            return False
+        algo_cfg = self.config.algorithm
+        if bool(getattr(algo_cfg, "use_kl_in_reward", False)):
+            return False
+        rc_legacy = getattr(self.config.quantization, "rollout_correction", None)
+        if bool(getattr(rc_legacy, "enabled", False)):
+            return False
+        if rc_cfg is not None:
+            if getattr(rc_cfg, "rollout_rs", None):
+                return False
+            if bool(getattr(rc_cfg, "rollout_is_batch_normalize", False)):
+                return False
+            ris_lvl = getattr(rc_cfg, "rollout_is", None)
+            if ris_lvl not in (None, "", "token"):
+                return False
+        return True
+
     @staticmethod
     def _r3_verify_old_vs_rollout(
         old_log_probs: torch.Tensor,
@@ -4236,6 +4538,7 @@ class RLTrainer:
 
             _rc_cfg_ray = self.config.quantization.rollout_correction
             _bypass_ray = getattr(_rc_cfg_ray, "bypass_mode", False)
+            _fuse_old_lp = self._can_fuse_old_log_probs_into_update(_rc_cfg_ray)
 
             old_log_prob_t0 = time.time()
             if _bypass_ray and rollout_lp is not None:
@@ -4243,6 +4546,9 @@ class RLTrainer:
                 entropy_full = None
                 if self._rank == 0:
                     logger.info("[step=%d] bypass_mode (ray): using rollout_log_probs as old_log_probs", step)
+            elif _fuse_old_lp:
+                old_log_probs = None
+                entropy_full = None
             else:
                 old_log_probs, entropy_full = self._compute_log_probs_with_worker_group(
                     self._actor_wg, sequences, role="actor", want_entropy=True,
@@ -4256,7 +4562,7 @@ class RLTrainer:
                     self._ref_wg, sequences, role="ref", attention_mask=seq_mask,
                 )
             else:
-                ref_log_probs = torch.zeros_like(old_log_probs)
+                ref_log_probs = torch.zeros_like(old_log_probs) if old_log_probs is not None else None
 
             ref_time = time.time() - ref_t0
             reward_t0 = time.time()
@@ -4271,36 +4577,40 @@ class RLTrainer:
             tensors = {
                 "input_ids": sequences,
                 "attention_mask": seq_mask,
-                "old_log_probs": old_log_probs,
-                "ref_log_probs": ref_log_probs,
                 "rewards": rewards,
                 "response_mask": response_mask,
             }
+            if old_log_probs is not None:
+                tensors["old_log_probs"] = old_log_probs
+            if ref_log_probs is not None:
+                tensors["ref_log_probs"] = ref_log_probs
             if rollout_lp is not None:
                 tensors["rollout_log_probs"] = rollout_lp
+            batch_meta: dict[str, Any] = {
+                "algorithm": self.config.algorithm.name,
+                "response_lengths": response_lengths,
+                "responses": responses,
+                "ground_truths": ground_truths_expanded,
+                "algo_config": self._to_plain_dict(self.config.algorithm),
+                "temperature": float(
+                    getattr(self.config.policy.generation.vllm_cfg, "temperature", 1.0) or 1.0
+                ),
+                "max_token_len_per_gpu": int(
+                    self.config.policy.max_token_len_per_gpu
+                ),
+            }
+            if _fuse_old_lp:
+                from lumenrl.algorithms.rollout_correction import _parse_rollout_is_threshold
+                batch_meta["fuse_onpolicy_old_lp"] = True
+                batch_meta["calculate_entropy"] = True
+                if getattr(_rc_cfg_ray, "rollout_is", None):
+                    upper_t, lower_t = _parse_rollout_is_threshold(_rc_cfg_ray.rollout_is_threshold)
+                    batch_meta["rollout_is_level"] = str(_rc_cfg_ray.rollout_is)
+                    batch_meta["rollout_is_upper"] = upper_t
+                    batch_meta["rollout_is_lower"] = lower_t
             batch = DataProto(
                 tensors=tensors,
-                meta={
-                    "algorithm": self.config.algorithm.name,
-                    "response_lengths": response_lengths,
-                    "responses": responses,
-                    "ground_truths": ground_truths_expanded,
-                    "algo_config": self._to_plain_dict(self.config.algorithm),
-                    # verl-aligned packed training forward divides logits by the
-                    # sampling temperature (logits.div_(temperature)); pass it so
-                    # the worker applies the same convention as old/ref log-probs.
-                    "temperature": float(
-                        getattr(self.config.policy.generation.vllm_cfg, "temperature", 1.0) or 1.0
-                    ),
-                    # Keep packed training on the same MILES token budget as
-                    # old-logprob inference. Without this, the engine falls
-                    # back to 8192 and creates roughly 4x as many backwards.
-                    "max_token_len_per_gpu": int(
-                        self.config.policy.max_token_len_per_gpu
-                    ),
-                },
-                # per-row, variable-length: R3 rollout routing rides here so that
-                # filter_groups selection and the DP split reindex it with the rows
+                meta=batch_meta,
                 ragged=rollout_ragged,
             )
             batch.check_consistency()
@@ -4368,6 +4678,16 @@ class RLTrainer:
             _pt = metrics.pop("ppo_kl_tok", None)
             if _ps is not None and _pt:
                 metrics["ppo_kl"] = _ps / max(_pt, 1e-6)
+            _es = metrics.pop("entropy_sum", None)
+            _et = metrics.pop("entropy_tok", None)
+            if _es is not None and _et:
+                metrics["entropy"] = _es / max(_et, 1e-6)
+            _is_s = metrics.pop("rollout_is_sum", None)
+            _is_t = metrics.pop("rollout_is_tok", None)
+            if _is_s is not None and _is_t:
+                _is_mean = _is_s / max(_is_t, 1e-6)
+                metrics["rollout_corr/rollout_is_mean"] = _is_mean
+                metrics["rollout_correction/is_weight_mean"] = _is_mean
             self._finalize_mismatch_metrics(metrics)
 
             if _rc_metrics_ray:

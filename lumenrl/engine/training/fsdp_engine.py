@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import os
 from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any, ContextManager
@@ -62,8 +63,8 @@ from lumenrl.utils.torch_functional import (
 
 
 def _fast_update() -> bool:
-    """Skip per-micro empty_cache and defer host scalar reads."""
-    return os.environ.get("LUMENRL_ACTOR_UPDATE_FAST", "0") == "1"
+    """Skip per-micro empty_cache and defer host scalar reads (default on)."""
+    return os.environ.get("LUMENRL_ACTOR_UPDATE_FAST", "1") != "0"
 
 
 logger = logging.getLogger(__name__)
@@ -264,55 +265,71 @@ class FSDP2Engine(BaseEngine):
 
         output_lst: list[dict] = []
         ctx = torch.no_grad() if forward_only else nullcontext()
+        from lumenrl.quantization.mxfp4 import mxfp4_step_weight_cache
+        from lumenrl.engine.training.fsdp_backend import set_reshard_after_forward
+        step_w_ctx = mxfp4_step_weight_cache() if not forward_only else nullcontext()
+        keep_unsharded = (
+            not forward_only
+            and len(micro_batches) > 1
+            and self.engine_config.reshard_after_forward
+            and not self._is_offload_param
+            and os.environ.get("LUMENRL_FSDP_KEEP_UNSHARDED_ACROSS_MICROS", "0") == "1"
+        )
+        if keep_unsharded and self.module is not None:
+            set_reshard_after_forward(self.module, False)
 
-        # Gradient sync stays on for every micro-batch. Disabling it (the classic
-        # no_sync accumulation pattern) makes FSDP2 skip the reduce-scatter and
-        # hold the FULL UNSHARDED gradient until the last micro-batch: ~30 GB for
-        # an 8B model, measured as the dominant term in this actor's peak. Syncing
-        # per micro-batch keeps gradients sharded (~3.7 GB at DP=8) and is
-        # mathematically identical, since averaging across ranks is linear.
-        for mb in micro_batches:
+        try:
+            with step_w_ctx:
+                for mb_idx, mb in enumerate(micro_batches):
+                    if keep_unsharded and mb_idx == len(micro_batches) - 1 and self.module is not None:
+                        # Restore resharding on the final micro-batch so parameters
+                        # return to their sharded steady state on exit.
+                        set_reshard_after_forward(self.module, True)
 
-            if use_packing:
-                from lumenrl.engine.training.packing import (
-                    PackingContext,
-                    pack_sequences,
-                )
-                from lumenrl.moe.rollout_routing import RoutingReplayContext
-                ids = mb["input_ids"]
-                am = mb.get("attention_mask")
-                if am is None:
-                    am = torch.ones_like(ids)
-                packed = pack_sequences(ids.to(self._device_or_cuda()), am.to(self._device_or_cuda()))
-                mb["_packed"] = packed
-                mb["_padded_seq_len"] = int(ids.shape[1])
-                r3_idx, r3_valid = self._packed_rollout_routing(mb, packed)
-                # Both contexts must stay alive through backward so gradient
-                # checkpointing recompute sees the same varlen metadata and the
-                # same routing the forward used.
-                with ctx:
-                    with PackingContext(packed.cu_seqlens, packed.max_seqlen), \
-                            RoutingReplayContext(r3_idx, r3_valid):
-                        loss, meta = self.forward_step(mb, loss_function, forward_only)
-                        if not forward_only:
-                            loss.backward()
-            else:
-                with ctx:
-                    loss, meta = self.forward_step(mb, loss_function, forward_only)
-                    if not forward_only:
-                        loss.backward()
+                    if use_packing:
+                        from lumenrl.engine.training.packing import (
+                            PackingContext,
+                            pack_sequences,
+                        )
+                        from lumenrl.moe.rollout_routing import RoutingReplayContext
+                        ids = mb["input_ids"]
+                        am = mb.get("attention_mask")
+                        if am is None:
+                            am = torch.ones_like(ids)
+                        packed = pack_sequences(ids.to(self._device_or_cuda()), am.to(self._device_or_cuda()))
+                        mb["_packed"] = packed
+                        mb["_padded_seq_len"] = int(ids.shape[1])
+                        r3_idx, r3_valid = self._packed_rollout_routing(mb, packed)
+                        mb_meta = mb.get("meta", {}) if isinstance(mb, dict) else {}
+                        want_ent = bool(mb_meta.get("calculate_entropy", False) or mb.get("calculate_entropy", False))
+                        temp = float(mb.get("temperature", 1.0) or 1.0)
+                        with ctx:
+                            with PackingContext(
+                                packed.cu_seqlens, packed.max_seqlen,
+                                packed_ids=packed.input_ids, temperature=temp, want_entropy=want_ent,
+                            ), RoutingReplayContext(r3_idx, r3_valid):
+                                loss, meta = self.forward_step(mb, loss_function, forward_only)
+                                if not forward_only:
+                                    loss.backward()
+                    else:
+                        with ctx:
+                            loss, meta = self.forward_step(mb, loss_function, forward_only)
+                            if not forward_only:
+                                loss.backward()
 
-            output_lst.append(meta)
+                    output_lst.append(meta)
 
-            # verl-aligned (VERL_EMPTY_CACHE_PER_MICRO_BATCH): free the allocator's
-            # cached blocks after every micro-batch so variable-length sequences do
-            # not accumulate fragmentation across the ~batch/micro-bsz iterations.
-            # Default-on (matches verl); the small sync cost is worth the lower peak.
-            del loss, meta
-            if torch.cuda.is_available() and not _fast_update():
-                torch.cuda.empty_cache()
+                    del loss, meta
+                    if torch.cuda.is_available() and not _fast_update():
+                        torch.cuda.empty_cache()
+        finally:
+            if keep_unsharded and self.module is not None:
+                set_reshard_after_forward(self.module, True)
 
-        return self._postprocess_batch(output_lst)
+        res = self._postprocess_batch(output_lst)
+        if torch.cuda.is_available() and _fast_update():
+            torch.cuda.empty_cache()
+        return res
 
     def _device_or_cuda(self) -> torch.device:
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -409,24 +426,38 @@ class FSDP2Engine(BaseEngine):
         code expects. Applies verl's ``logits.div_(temperature)`` convention.
         """
         from lumenrl.engine.training.packing import (
+            consume_packed_lm_head_entropy,
             packed_token_entropy,
             packed_token_log_probs,
             unpack_log_probs,
         )
 
-        logits = logits.squeeze(0)  # (total_tokens, V)
         S = int(micro_batch.get("_padded_seq_len", micro_batch["input_ids"].shape[1]))
         temperature = float(micro_batch.get("temperature", 1.0) or 1.0)
+        meta = micro_batch.get("meta", {}) if isinstance(micro_batch, dict) else {}
+        want_ent = bool(meta.get("calculate_entropy", False) or micro_batch.get("calculate_entropy", False))
+
+        if isinstance(logits, torch.Tensor) and logits.dim() == 1:
+            flat_lp = logits
+            log_probs = unpack_log_probs(flat_lp, packed.cu_seqlens, packed.seq_lens, S)
+            result: dict[str, torch.Tensor] = {"log_probs": log_probs}
+            flat_ent = consume_packed_lm_head_entropy()
+            if want_ent and flat_ent is not None:
+                result["entropy"] = unpack_log_probs(
+                    flat_ent, packed.cu_seqlens, packed.seq_lens, S,
+                )
+            return result
+
+        logits = logits.squeeze(0)  # (total_tokens, V)
 
         flat_lp = packed_token_log_probs(
             logits, packed.input_ids.squeeze(0), packed.cu_seqlens,
             temperature=temperature,
         )
         log_probs = unpack_log_probs(flat_lp, packed.cu_seqlens, packed.seq_lens, S)
-        result: dict[str, torch.Tensor] = {"log_probs": log_probs}
+        result = {"log_probs": log_probs}
 
-        meta = micro_batch.get("meta", {}) if isinstance(micro_batch, dict) else {}
-        if meta.get("calculate_entropy", False):
+        if want_ent:
             flat_ent = packed_token_entropy(
                 logits.detach(), packed.cu_seqlens,
                 temperature=temperature, upcast=True,
@@ -544,7 +575,9 @@ class FSDP2Engine(BaseEngine):
                 losses.append(v.item() if isinstance(v, torch.Tensor) else v)
             if "metrics" in o:
                 for key, val in o["metrics"].items():
-                    aggregated_metrics.setdefault(key, []).append(val)
+                    aggregated_metrics.setdefault(key, []).append(
+                        val.item() if isinstance(val, torch.Tensor) else val
+                    )
 
         concat_output: dict[str, torch.Tensor] = {}
         for key, vals in model_output.items():

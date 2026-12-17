@@ -135,3 +135,88 @@ def test_linear_function_gradients_track_bf16() -> None:
     assert x.grad.shape == x.shape and w.grad.shape == w.shape
     assert _rrmse(x.grad, xr.grad) < 0.25
     assert _rrmse(w.grad, wr.grad) < 0.25
+
+
+@gpu
+@pytest.mark.parametrize("m", [1, 15, 16, 77, 256, 1024])
+def test_preshuffled_linear_is_bit_exact(m: int) -> None:
+    from lumenrl.quantization import mxfp4
+
+    torch.manual_seed(42)
+    x = torch.randn(m, 4096, device="cuda", dtype=torch.bfloat16)
+    w = torch.randn(6144, 4096, device="cuda", dtype=torch.bfloat16) * 0.02
+    wp, ws = mxfp4.quantize(w)
+    w_asm, ws_asm = mxfp4.quantize_weight_preshuffled(w)
+    for resq in (False, True):
+        expected = mxfp4.linear(x, wp, ws, resq)
+        actual = mxfp4.linear_preshuffled(x, w_asm, ws_asm, resq)
+        assert torch.equal(actual, expected)
+
+
+@gpu
+def test_merged_qkv_and_gate_up_step_cache() -> None:
+    from lumenrl.quantization.mxfp4 import (
+        MXFP4Linear,
+        MXFP4Merged2Linear,
+        MXFP4Merged3Linear,
+        mxfp4_step_weight_cache,
+    )
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 160, 1024, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    wq = (torch.randn(1024, 1024, device="cuda", dtype=torch.bfloat16) * 0.02).requires_grad_()
+    wk = (torch.randn(256, 1024, device="cuda", dtype=torch.bfloat16) * 0.02).requires_grad_()
+    wv = (torch.randn(256, 1024, device="cuda", dtype=torch.bfloat16) * 0.02).requires_grad_()
+    dyq = torch.randn(2, 160, 1024, device="cuda", dtype=torch.bfloat16)
+    dyk = torch.randn(2, 160, 256, device="cuda", dtype=torch.bfloat16)
+    dyv = torch.randn(2, 160, 256, device="cuda", dtype=torch.bfloat16)
+
+    slot3: dict = {}
+    with mxfp4_step_weight_cache():
+        q1, k1, v1 = MXFP4Merged3Linear.apply(x, wq, wk, wv, True, slot3)
+        assert "fwd" in slot3
+        (q1 * dyq).sum().add((k1 * dyk).sum()).add((v1 * dyv).sum()).backward()
+        assert "bwd" in slot3
+    assert len(slot3) == 0  # released on context exit
+
+    q_ref = MXFP4Linear.apply(x.detach(), wq.detach(), True)
+    k_ref = MXFP4Linear.apply(x.detach(), wk.detach(), True)
+    v_ref = MXFP4Linear.apply(x.detach(), wv.detach(), True)
+    assert torch.equal(q1, q_ref) and torch.equal(k1, k_ref) and torch.equal(v1, v_ref)
+
+    slot2: dict = {}
+    with mxfp4_step_weight_cache():
+        g1, u1 = MXFP4Merged2Linear.apply(x.detach().requires_grad_(), wq.detach().requires_grad_(), wk.detach().requires_grad_(), True, slot2)
+        (g1.sum() + u1.sum()).backward()
+    assert len(slot2) == 0
+
+
+@gpu
+def test_fused_rmsnorm_and_swiglu_match_reference() -> None:
+    import torch.nn.functional as F
+    from lumenrl.quantization.mxfp4_kernels import FusedRMSNormFn, FusedSwiGLUFn
+
+    torch.manual_seed(3)
+    x = torch.randn(512, 4096, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    w = torch.ones(4096, device="cuda", dtype=torch.bfloat16) * 1.1
+    w.requires_grad_(True)
+    dy = torch.randn_like(x)
+
+    xr, wr = x.detach().clone().requires_grad_(), w.detach().clone().requires_grad_()
+    xf = xr.float()
+    yr = (wr * (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + 1e-6)).to(torch.bfloat16))
+    yr.backward(dy)
+
+    yf = FusedRMSNormFn.apply(x, w, 1e-6)
+    yf.backward(dy)
+    assert _rrmse(yf.detach(), yr.detach()) < 1e-3 and _rrmse(x.grad, xr.grad) < 5e-3 and _rrmse(w.grad, wr.grad) < 5e-3
+
+    g = torch.randn(512, 2048, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    u = torch.randn(512, 2048, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    gr, ur = g.detach().clone().requires_grad_(), u.detach().clone().requires_grad_()
+    ds = torch.randn_like(g)
+    sr = F.silu(gr) * ur
+    sr.backward(ds)
+    sf = FusedSwiGLUFn.apply(g, u)
+    sf.backward(ds)
+    assert torch.equal(sf, sr) and _rrmse(g.grad, gr.grad) < 5e-3 and _rrmse(u.grad, ur.grad) < 5e-3

@@ -22,6 +22,20 @@ def _e2m1_decode(packed, scale, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
 
 
 @triton.jit
+def _shuffled_scale_offsets(rows, cols, sn8):
+    """Exact byte offset of ``shuffle_scale``: view(sm//32,2,16,sn//8,2,4).permute(0,3,5,2,4,1)."""
+    r = rows[:, None].to(tl.int64)
+    c = cols[None, :].to(tl.int64)
+    d0 = r // 32
+    d1 = (r // 16) & 1
+    d2 = r & 15
+    d3 = c // 8
+    d4 = (c // 4) & 1
+    d5 = c & 3
+    return ((((d0 * sn8 + d3) * 4 + d5) * 16 + d2) * 2 + d4) * 2 + d1
+
+
+@triton.jit
 def _resq_quant_kernel(
     x_ptr, p_ptr, s_ptr, M, K, stride_xm,
     BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr,
@@ -50,6 +64,91 @@ def _resq_quant_kernel(
     tl.store(s_ptr + s_rows + M * (K // 32) + offs_s[None, :], ds, mask=s_mask)
 
 
+@triton.jit
+def _resq_quant_shuffled_kernel(
+    x_ptr, p_ptr, s_shuf_ptr, s_raw_ptr, M, P_ROWS, K, SN8, stride_xm,
+    WRITE_RAW: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr,
+):
+    pid_m = tl.program_id(0)
+    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_p = tl.program_id(1) * (BLOCK_K // 2) + tl.arange(0, BLOCK_K // 2)
+    offs_s = tl.program_id(1) * (BLOCK_K // 32) + tl.arange(0, BLOCK_K // 32)
+    p_cols_ok = (offs_p < K // 2)[None, :]
+    s_cols_ok = (offs_s < K // 32)[None, :]
+
+    if pid_m * BLOCK_M < M:
+        offs_k = tl.program_id(1) * BLOCK_K + tl.arange(0, BLOCK_K)
+        row = (offs_m < M)[:, None]
+        x = tl.load(
+            x_ptr + offs_m[:, None].to(tl.int64) * stride_xm + offs_k[None, :],
+            mask=row & (offs_k < K)[None, :], other=0.0,
+        ).to(tl.float32)
+        xp, xs = _mxfp4_quant_op(x, BLOCK_K, BLOCK_M, 32)
+        d = (x - _e2m1_decode(xp, xs, BLOCK_M, BLOCK_K)).to(tl.bfloat16).to(tl.float32)
+        dp, ds = _mxfp4_quant_op(d, BLOCK_K, BLOCK_M, 32)
+
+        p_rows = offs_m[:, None].to(tl.int64) * (K // 2)
+        p_mask = row & p_cols_ok
+        s_mask = row & s_cols_ok
+        tl.store(p_ptr + p_rows + offs_p[None, :], xp, mask=p_mask)
+        tl.store(p_ptr + p_rows + M * (K // 2) + offs_p[None, :], dp, mask=p_mask)
+
+        tl.store(s_shuf_ptr + _shuffled_scale_offsets(offs_m, offs_s, SN8), xs, mask=s_mask)
+        tl.store(s_shuf_ptr + _shuffled_scale_offsets(offs_m + M, offs_s, SN8), ds, mask=s_mask)
+        if WRITE_RAW:
+            s_rows = offs_m[:, None].to(tl.int64) * (K // 32)
+            tl.store(s_raw_ptr + s_rows + offs_s[None, :], xs, mask=s_mask)
+
+    # Disjoint padding region: rows in [2*M, SM) are never written above.
+    if (pid_m + 1) * BLOCK_M > 2 * M:
+        pad_r = offs_m
+        pad_s_mask = (pad_r >= 2 * M)[:, None] & s_cols_ok
+        tl.store(
+            s_shuf_ptr + _shuffled_scale_offsets(pad_r, offs_s, SN8),
+            tl.full((BLOCK_M, BLOCK_K // 32), 0x7F, dtype=tl.uint8),
+            mask=pad_s_mask,
+        )
+        if P_ROWS > 2 * M:
+            pad_p_mask = ((pad_r >= 2 * M) & (pad_r < P_ROWS))[:, None] & p_cols_ok
+            pad_p_off = pad_r[:, None].to(tl.int64) * (K // 2) + offs_p[None, :]
+            tl.store(
+                p_ptr + pad_p_off,
+                tl.zeros((BLOCK_M, BLOCK_K // 2), dtype=tl.uint8),
+                mask=pad_p_mask,
+            )
+
+
+@triton.jit
+def _shuffle_scale_kernel(
+    src_ptr, dst_ptr, M, Ks, stride_sm, stride_sk, SN8,
+    BLOCK_M: tl.constexpr, BLOCK_S: tl.constexpr,
+):
+    offs_m = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_s = tl.program_id(1) * BLOCK_S + tl.arange(0, BLOCK_S)
+    mask = (offs_m < M)[:, None] & (offs_s < Ks)[None, :]
+    src_off = offs_m[:, None].to(tl.int64) * stride_sm + offs_s[None, :].to(tl.int64) * stride_sk
+    val = tl.load(src_ptr + src_off, mask=mask, other=0x7F)
+    tl.store(dst_ptr + _shuffled_scale_offsets(offs_m, offs_s, SN8), val, mask=mask)
+
+
+def shuffle_scale_fast(src: torch.Tensor) -> torch.Tensor:
+    """Single-kernel equivalent of ``aiter.ops.shuffle.shuffle_scale`` on uint8/e8m0 2D scales."""
+    src_u8 = src.view(torch.uint8)
+    m, ks = src_u8.shape
+    sm = ((m + 255) // 256) * 256
+    sn = ((ks + 7) // 8) * 8
+    if m == sm and ks == sn:
+        dst = torch.empty((sm, sn), dtype=torch.uint8, device=src.device)
+    else:
+        dst = torch.full((sm, sn), 0x7F, dtype=torch.uint8, device=src.device)
+    grid = (triton.cdiv(m, 64), triton.cdiv(ks, 64))
+    _shuffle_scale_kernel[grid](
+        src_u8, dst, m, ks, src_u8.stride(0), src_u8.stride(1), sn // 8,
+        BLOCK_M=64, BLOCK_S=64,
+    )
+    return dst.view(src.dtype)
+
+
 def resq_quantize(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Stacked ``[Q(x); Q(x - dQ(Q(x)))]`` as (packed ``[2M, K/2]``, scale ``[2M, K/32]``)."""
     m, k = x.shape
@@ -62,14 +161,189 @@ def resq_quantize(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return packed, scale
 
 
-# ---------------------------------------------------------------------------
-# Fused two-activation GEMM: main @ W + residual @ W with W read once.
-# ---------------------------------------------------------------------------
+def resq_quantize_preshuffled(
+    x: torch.Tensor,
+    *,
+    pad_packed_32: bool = False,
+    need_raw_main_scale: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Fused ResQ quantize emitting preshuffled scales directly (0 extra shuffle kernels).
+
+    For ``2*M < 32`` ``gemm_afp4wfp4_preshuffle`` expects un-shuffled ``[2*M, K/32]``
+    scales, so we emit row-major directly. For ``2*M >= 32`` both ``gemm_afp4wfp4_preshuffle``
+    and ``aiter.gemm_a4w4`` consume the ``(256, 8)``-padded preshuffled scale layout.
+    """
+    m, k = x.shape
+    if x.stride(-1) != 1:
+        x = x.contiguous()
+    m2 = 2 * m
+    ks = k // 32
+    p_rows = ((m2 + 31) // 32) * 32 if pad_packed_32 else m2
+    if m2 < 32 and not pad_packed_32:
+        packed = torch.empty((m2, k // 2), dtype=torch.uint8, device=x.device)
+        scale = torch.empty((m2, ks), dtype=torch.uint8, device=x.device)
+        grid = (triton.cdiv(m, _BLOCK_M), triton.cdiv(k, _BLOCK_K))
+        _resq_quant_kernel[grid](x, packed, scale, m, k, x.stride(0), BLOCK_M=_BLOCK_M, BLOCK_K=_BLOCK_K)
+        return packed, scale, (scale[:m] if need_raw_main_scale else None)
+
+    packed = torch.empty((p_rows, k // 2), dtype=torch.uint8, device=x.device)
+    sm = ((m2 + 255) // 256) * 256
+    sn = ((ks + 7) // 8) * 8
+    if ks == sn:
+        # Every column is covered by the kernel's disjoint active+pad row blocks:
+        # zero extra fill_ / zero_ kernel launches!
+        scale_shuf = torch.empty((sm, sn), dtype=torch.uint8, device=x.device)
+        grid_m = sm // _BLOCK_M
+    else:
+        if p_rows > m2:
+            packed[m2:].zero_()
+        scale_shuf = torch.full((sm, sn), 0x7F, dtype=torch.uint8, device=x.device)
+        grid_m = triton.cdiv(m, _BLOCK_M)
+    raw_s = torch.empty((m, ks), dtype=torch.uint8, device=x.device) if need_raw_main_scale else scale_shuf
+    grid = (grid_m, triton.cdiv(k, _BLOCK_K))
+    _resq_quant_shuffled_kernel[grid](
+        x, packed, scale_shuf, raw_s, m, p_rows if ks == sn else m2, k, sn // 8, x.stride(0),
+        WRITE_RAW=need_raw_main_scale, BLOCK_M=_BLOCK_M, BLOCK_K=_BLOCK_K,
+    )
+    return packed, scale_shuf, (raw_s if need_raw_main_scale else None)
+
+
 from aiter.ops.triton._triton_kernels.common.pid_preprocessing import (
     pid_grid,
     remap_xcd,
 )
 from aiter.ops.triton.utils._triton.kernel_repr import make_kernel_repr
+
+
+# ---------------------------------------------------------------------------
+# Fused Qwen3 RMSNorm & SwiGLU kernels for actor training
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _rmsnorm_fwd_kernel(x_ptr, w_ptr, y_ptr, rstd_ptr, D, eps, BLOCK_D: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, BLOCK_D)
+    mask = cols < D
+    x = tl.load(x_ptr + row * D + cols, mask=mask, other=0.0).to(tl.float32)
+    var = tl.sum(x * x, axis=0) / D
+    rstd = tl.rsqrt(var + eps)
+    tl.store(rstd_ptr + row, rstd)
+    w = tl.load(w_ptr + cols, mask=mask, other=0.0)
+    y_norm = (x * rstd).to(y_ptr.type.element_ty)
+    tl.store(y_ptr + row * D + cols, y_norm * w, mask=mask)
+
+
+@triton.jit
+def _rmsnorm_bwd_kernel(
+    dy_ptr, x_ptr, w_ptr, rstd_ptr, dx_ptr, dw_part_ptr,
+    M, D, ROWS_PER_PROG: tl.constexpr, BLOCK_D: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    row_start = pid * ROWS_PER_PROG
+    cols = tl.arange(0, BLOCK_D)
+    mask = cols < D
+    w = tl.load(w_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    for i in range(ROWS_PER_PROG):
+        row = (row_start + i).to(tl.int64)
+        if row < M:
+            x = tl.load(x_ptr + row * D + cols, mask=mask, other=0.0).to(tl.float32)
+            dy = tl.load(dy_ptr + row * D + cols, mask=mask, other=0.0).to(tl.float32)
+            rstd = tl.load(rstd_ptr + row).to(tl.float32)
+            x_hat = x * rstd
+            y_norm_bf16 = x_hat.to(dx_ptr.type.element_ty).to(tl.float32)
+            dw_acc += dy * y_norm_bf16
+            g = dy * w
+            c1 = tl.sum(g * x_hat, axis=0) / D
+            dx = ((g - x_hat * c1) * rstd).to(dx_ptr.type.element_ty)
+            tl.store(dx_ptr + row * D + cols, dx, mask=mask)
+
+    tl.store(dw_part_ptr + pid.to(tl.int64) * D + cols, dw_acc, mask=mask)
+
+
+class FusedRMSNormFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+        orig_shape = x.shape
+        x2 = x.contiguous().view(-1, orig_shape[-1])
+        M, D = x2.shape
+        y = torch.empty_like(x2)
+        rstd = torch.empty(M, dtype=torch.float32, device=x.device)
+        bd = triton.next_power_of_2(D)
+        nw = 4 if bd <= 512 else 8
+        _rmsnorm_fwd_kernel[(M,)](x2, weight, y, rstd, D, float(eps), BLOCK_D=bd, num_warps=nw)
+        ctx.save_for_backward(x2, weight, rstd)
+        ctx.orig_shape = orig_shape
+        return y.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor):
+        x2, weight, rstd = ctx.saved_tensors
+        M, D = x2.shape
+        dy2 = dy.contiguous().view(M, D)
+        dx = torch.empty_like(x2)
+        bd = triton.next_power_of_2(D)
+        nw = 4 if bd <= 512 else 8
+        n_progs = min(M, 512)
+        rows_per = triton.cdiv(M, n_progs)
+        n_progs = triton.cdiv(M, rows_per)
+        dw_part = torch.empty((n_progs, D), dtype=torch.float32, device=x2.device)
+        _rmsnorm_bwd_kernel[(n_progs,)](
+            dy2, x2, weight, rstd, dx, dw_part,
+            M, D, ROWS_PER_PROG=rows_per, BLOCK_D=bd, num_warps=nw,
+        )
+        dw = dw_part.sum(dim=0).to(weight.dtype)
+        return dx.view(ctx.orig_shape), dw, None
+
+
+@triton.jit
+def _swiglu_fwd_kernel(g_ptr, u_ptr, y_ptr, N, BLOCK: tl.constexpr):
+    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    m = offs < N
+    g = tl.load(g_ptr + offs, mask=m, other=0.0).to(tl.float32)
+    u = tl.load(u_ptr + offs, mask=m, other=0.0)
+    s = (g * tl.sigmoid(g)).to(y_ptr.type.element_ty)
+    tl.store(y_ptr + offs, s * u, mask=m)
+
+
+@triton.jit
+def _swiglu_bwd_kernel(dy_ptr, g_ptr, u_ptr, dg_ptr, du_ptr, N, BLOCK: tl.constexpr):
+    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    m = offs < N
+    dy = tl.load(dy_ptr + offs, mask=m, other=0.0).to(tl.float32)
+    g = tl.load(g_ptr + offs, mask=m, other=0.0).to(tl.float32)
+    u = tl.load(u_ptr + offs, mask=m, other=0.0).to(tl.float32)
+    sig = tl.sigmoid(g)
+    s_bf16 = (g * sig).to(dg_ptr.type.element_ty).to(tl.float32)
+    du = (dy * s_bf16).to(du_ptr.type.element_ty)
+    dg = (dy * u * sig * (1.0 + g * (1.0 - sig))).to(dg_ptr.type.element_ty)
+    tl.store(dg_ptr + offs, dg, mask=m)
+    tl.store(du_ptr + offs, du, mask=m)
+
+
+class FusedSwiGLUFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        g_c = gate.contiguous()
+        u_c = up.contiguous()
+        y = torch.empty_like(g_c)
+        n = g_c.numel()
+        _swiglu_fwd_kernel[(triton.cdiv(n, 1024),)](g_c, u_c, y, n, BLOCK=1024, num_warps=4)
+        ctx.save_for_backward(g_c, u_c)
+        return y
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor):
+        g_c, u_c = ctx.saved_tensors
+        dy_c = dy.contiguous()
+        dg = torch.empty_like(g_c)
+        du = torch.empty_like(u_c)
+        n = g_c.numel()
+        _swiglu_bwd_kernel[(triton.cdiv(n, 1024),)](dy_c, g_c, u_c, dg, du, n, BLOCK=1024, num_warps=4)
+        return dg, du
+
 
 _resq_gemm_repr = make_kernel_repr(
     "_resq_gemm_kernel",
@@ -96,10 +370,6 @@ def _resq_gemm_kernel(
     waves_per_eu: tl.constexpr, matrix_instr_nonkdim: tl.constexpr,
     cache_modifier: tl.constexpr, NUM_XCDS: tl.constexpr,
 ):
-    """y = bf16(main @ W) + bf16(res @ W) with W loaded once per tile.
-
-    Two fp32 accumulators keep the result bit-identical to the unfused path.
-    """
     SG: tl.constexpr = 32
     pid = remap_xcd(tl.program_id(0), tl.cdiv(M, BLOCK_SIZE_M) * tl.cdiv(N, BLOCK_SIZE_N), NUM_XCDS=NUM_XCDS)
     pm, pn = pid_grid(pid, tl.cdiv(M, BLOCK_SIZE_M), tl.cdiv(N, BLOCK_SIZE_N), GROUP_SIZE_M=GROUP_SIZE_M)
@@ -158,8 +428,6 @@ def resq_gemm(
              "num_warps", "num_stages", "waves_per_eu", "matrix_instr_nonkdim", "cache_modifier")
     kw = {k: cfg[k] for k in _KEYS if k in cfg}
 
-    # The kernel accepts both weight strides; keep a view to avoid copying
-    # the packed weight on every forward, including CUDA graph replay.
     wt = w.T
     y = torch.empty((M, N), dtype=dtype, device=a_main.device)
     grid = lambda META: (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)

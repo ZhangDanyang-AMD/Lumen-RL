@@ -25,8 +25,69 @@ from typing import NamedTuple, Tuple
 
 import torch
 import torch.nn.functional as F
+import triton
+import triton.language as tl
 
 logger = logging.getLogger(__name__)
+
+
+@triton.jit
+def _online_ce_entropy_fwd_kernel(
+    logits_ptr, targets_ptr, neg_loss_ptr, lse_ptr, ent_ptr,
+    stride_lm, V, scale,
+    WANT_ENT: tl.constexpr, BLOCK_V: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    row_ptr = logits_ptr + row * stride_lm
+    m_i = -float("inf")
+    d_i = 0.0
+    w_i = 0.0
+    for off in range(0, V, BLOCK_V):
+        cols = off + tl.arange(0, BLOCK_V)
+        mask = cols < V
+        z = tl.load(row_ptr + cols, mask=mask, other=-float("inf")).to(tl.float32) * scale
+        blk_max = tl.max(z, axis=0)
+        m_new = tl.maximum(m_i, blk_max)
+        alpha = tl.exp(m_i - m_new)
+        p = tl.where(mask, tl.exp(z - m_new), 0.0)
+        d_i = d_i * alpha + tl.sum(p, axis=0)
+        if WANT_ENT:
+            w_i = w_i * alpha + tl.sum(tl.where(mask, p * z, 0.0), axis=0)
+        m_i = m_new
+    lse = m_i + tl.log(d_i)
+    tgt = tl.load(targets_ptr + row).to(tl.int64)
+    z_tgt = tl.load(row_ptr + tgt).to(tl.float32) * scale
+    tl.store(neg_loss_ptr + row, z_tgt - lse)
+    tl.store(lse_ptr + row, lse)
+    if WANT_ENT:
+        tl.store(ent_ptr + row, lse - (w_i / d_i))
+
+
+@triton.jit
+def _online_ce_inplace_bwd_kernel(
+    logits_ptr, targets_ptr, lse_ptr, grad_neg_loss_ptr,
+    stride_lm, V, scale, BLOCK_V: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    g_neg = tl.load(grad_neg_loss_ptr + row).to(tl.float32)
+    row_ptr = logits_ptr + row * stride_lm
+    if g_neg == 0.0:
+        for off in range(0, V, BLOCK_V):
+            cols = off + tl.arange(0, BLOCK_V)
+            tl.store(row_ptr + cols, tl.zeros([BLOCK_V], dtype=logits_ptr.dtype.element_ty), mask=cols < V)
+        return
+    # d(-neg_loss)/d(logits) * (-g_neg) = (-g_neg * scale) * (softmax(z) - 1_{v==tgt})
+    g = -g_neg * scale
+    lse = tl.load(lse_ptr + row).to(tl.float32)
+    tgt = tl.load(targets_ptr + row).to(tl.int64)
+    for off in range(0, V, BLOCK_V):
+        cols = off + tl.arange(0, BLOCK_V)
+        mask = cols < V
+        z = tl.load(row_ptr + cols, mask=mask, other=-float("inf")).to(tl.float32) * scale
+        prob = tl.exp(z - lse)
+        ind = tl.where(cols == tgt, 1.0, 0.0)
+        dl = (g * (prob - ind)).to(logits_ptr.dtype.element_ty)
+        tl.store(row_ptr + cols, dl, mask=mask)
 
 # Flash-Attention's Triton cross-entropy, the same kernel verl reaches through
 # `logprobs_from_logits`. It fuses log_softmax + gather and supports an in-place
@@ -46,13 +107,29 @@ except ImportError:  # fall back to chunked log_softmax + gather
 
 _cu_seqlens: torch.Tensor | None = None
 _max_seqlen: int = 0
+_lm_head_spec: tuple[torch.Tensor, float, bool] | None = None
+_lm_head_last_entropy: torch.Tensor | None = None
 
 
-def set_packing_context(cu_seqlens: torch.Tensor, max_seqlen: int) -> None:
-    """Store packing metadata (used by attention patch during forward)."""
-    global _cu_seqlens, _max_seqlen
+def consume_packed_lm_head_entropy() -> torch.Tensor | None:
+    """Pop the shifted 1-D entropy tensor computed alongside chunked lm_head log-probs."""
+    global _lm_head_last_entropy
+    ent = _lm_head_last_entropy
+    _lm_head_last_entropy = None
+    return ent
+
+
+def set_packing_context(
+    cu_seqlens: torch.Tensor,
+    max_seqlen: int,
+    lm_head_spec: tuple[torch.Tensor, float, bool] | None = None,
+) -> None:
+    """Store packing metadata (used by attention & lm_head patches during forward)."""
+    global _cu_seqlens, _max_seqlen, _lm_head_spec, _lm_head_last_entropy
     _cu_seqlens = cu_seqlens
     _max_seqlen = max_seqlen
+    _lm_head_spec = lm_head_spec
+    _lm_head_last_entropy = None
 
 
 def get_packing_context() -> tuple[torch.Tensor, int] | None:
@@ -63,9 +140,11 @@ def get_packing_context() -> tuple[torch.Tensor, int] | None:
 
 
 def clear_packing_context() -> None:
-    global _cu_seqlens, _max_seqlen
+    global _cu_seqlens, _max_seqlen, _lm_head_spec, _lm_head_last_entropy
     _cu_seqlens = None
     _max_seqlen = 0
+    _lm_head_spec = None
+    _lm_head_last_entropy = None
 
 
 class PackingContext:
@@ -75,12 +154,25 @@ class PackingContext:
     recomputation can see the packing state.
     """
 
-    def __init__(self, cu_seqlens: torch.Tensor, max_seqlen: int) -> None:
+    def __init__(
+        self,
+        cu_seqlens: torch.Tensor,
+        max_seqlen: int,
+        *,
+        packed_ids: torch.Tensor | None = None,
+        temperature: float = 1.0,
+        want_entropy: bool = False,
+    ) -> None:
         self.cu_seqlens = cu_seqlens
         self.max_seqlen = max_seqlen
+        self.lm_head_spec = (
+            (packed_ids.squeeze(0) if packed_ids.dim() == 2 else packed_ids, float(temperature), bool(want_entropy))
+            if packed_ids is not None
+            else None
+        )
 
     def __enter__(self) -> "PackingContext":
-        set_packing_context(self.cu_seqlens, self.max_seqlen)
+        set_packing_context(self.cu_seqlens, self.max_seqlen, self.lm_head_spec)
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -161,26 +253,23 @@ def pack_sequences(
     B, S = input_ids.shape
     device = input_ids.device
 
-    seq_lens = attention_mask.sum(dim=1).long()          # (B,)
-    total_tokens = int(seq_lens.sum().item())
-    max_seqlen = int(seq_lens.max().item())
-
-    pad_len = (tp_align - total_tokens % tp_align) % tp_align
-    total_padded = total_tokens + pad_len
-
-    packed_ids = torch.zeros(total_padded, dtype=input_ids.dtype, device=device)
-    position_ids = torch.zeros(total_padded, dtype=torch.long, device=device)
-
+    mask_bool = attention_mask.bool()
+    seq_lens = mask_bool.sum(dim=1).long()               # (B,)
     cu_seqlens = torch.zeros(B + 1, dtype=torch.int32, device=device)
     cu_seqlens[1:] = torch.cumsum(seq_lens.int(), dim=0)
+    total_tokens = int(cu_seqlens[-1].item())
+    max_seqlen = int(seq_lens.max().item()) if B > 0 else 0
 
-    offset = 0
-    for i in range(B):
-        sl = int(seq_lens[i].item())
-        # Left-padded: actual tokens are at the right end [S-sl, S)
-        packed_ids[offset:offset + sl] = input_ids[i, S - sl:S]
-        position_ids[offset:offset + sl] = torch.arange(sl, device=device)
-        offset += sl
+    pad_len = (tp_align - total_tokens % tp_align) % tp_align
+    real_ids = input_ids[mask_bool]
+    pos_2d = mask_bool.long().cumsum(dim=1) - 1
+    real_pos = pos_2d[mask_bool]
+    if pad_len > 0:
+        packed_ids = F.pad(real_ids, (0, pad_len), value=0)
+        position_ids = F.pad(real_pos, (0, pad_len), value=0)
+    else:
+        packed_ids = real_ids
+        position_ids = real_pos
 
     return PackedBatch(
         input_ids=packed_ids.unsqueeze(0),       # (1, total_padded)
@@ -334,23 +423,152 @@ def unpack_log_probs(
     B = seq_lens.shape[0]
     S_m1 = padded_seq_len - 1
     result = flat_lp.new_zeros(B, S_m1)
+    if flat_lp.numel() == 0 or S_m1 <= 0:
+        return result
 
-    # Shifted cu_seqlens: cumulative (sl - 1) for indexing into flat_lp
-    shifted_lens = seq_lens - 1
-    shifted_cu = torch.zeros(B + 1, dtype=torch.long, device=flat_lp.device)
-    shifted_cu[1:] = torch.cumsum(shifted_lens, dim=0)
-
-    for i in range(B):
-        sl = int(seq_lens[i].item())
-        if sl <= 1:
-            continue
-        src_start = int(shifted_cu[i].item())
-        src_end = int(shifted_cu[i + 1].item())
-        # Left-padded: shifted positions are [S-sl, S-1)
-        dst_start = S_m1 - (sl - 1)
-        result[i, dst_start:dst_start + (sl - 1)] = flat_lp[src_start:src_end]
-
+    cols = torch.arange(S_m1, device=flat_lp.device).unsqueeze(0)
+    starts = (S_m1 - (seq_lens - 1).clamp_min(0)).unsqueeze(1)
+    result[cols >= starts] = flat_lp
     return result
+
+
+class _ChunkedLMHeadCEFn(torch.autograd.Function):
+    """Chunked ``F.linear(h, w, b)`` + single-pass Triton online-softmax CE & entropy
+    with saved ``lse`` and in-place backward (~0.62 GB peak vs ~15 GB full [T, V])."""
+
+    CHUNK = 2048
+
+    @staticmethod
+    def forward(
+        ctx,
+        h2d: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        targets: torch.Tensor,
+        logit_scale: float,
+        want_entropy: bool,
+    ) -> torch.Tensor:
+        global _lm_head_last_entropy
+        h_c_src = h2d.contiguous()
+        T = h_c_src.shape[0]
+        V = weight.shape[0]
+        neg_losses = torch.empty(T, dtype=torch.float32, device=h2d.device)
+        lse_all = torch.empty(T, dtype=torch.float32, device=h2d.device)
+        ent_out = torch.empty(T, dtype=torch.float32, device=h2d.device) if want_entropy else neg_losses
+
+        with torch.no_grad():
+            logits_buf = torch.empty((min(T, _ChunkedLMHeadCEFn.CHUNK), V), dtype=weight.dtype, device=h2d.device)
+            for s in range(0, T, _ChunkedLMHeadCEFn.CHUNK):
+                e = min(s + _ChunkedLMHeadCEFn.CHUNK, T)
+                n_rows = e - s
+                logits_c = logits_buf[:n_rows]
+                torch.matmul(h_c_src[s:e].to(weight.dtype), weight.t(), out=logits_c)
+                if bias is not None:
+                    logits_c.add_(bias)
+                _online_ce_entropy_fwd_kernel[(n_rows,)](
+                    logits_c, targets[s:e], neg_losses[s:e], lse_all[s:e], ent_out[s:e],
+                    logits_c.stride(0), V, float(logit_scale),
+                    WANT_ENT=want_entropy, BLOCK_V=4096, num_warps=8,
+                )
+            del logits_buf
+
+        _lm_head_last_entropy = ent_out if want_entropy else None
+        ctx.save_for_backward(h_c_src, weight, bias, targets, lse_all)
+        ctx.logit_scale = float(logit_scale)
+        return neg_losses
+
+    @staticmethod
+    def backward(ctx, grad_neg_losses: torch.Tensor):
+        h_c_src, weight, bias, targets, lse_all = ctx.saved_tensors
+        logit_scale = ctx.logit_scale
+        T = h_c_src.shape[0]
+        V = weight.shape[0]
+        g_neg = grad_neg_losses.contiguous()
+
+        needs_h = ctx.needs_input_grad[0]
+        needs_w = ctx.needs_input_grad[1]
+        needs_b = bias is not None and ctx.needs_input_grad[2]
+
+        dh = torch.empty_like(h_c_src) if needs_h else None
+        dw = torch.zeros_like(weight) if needs_w else None
+        db = torch.zeros_like(bias) if needs_b else None
+
+        with torch.no_grad():
+            logits_buf = torch.empty((min(T, _ChunkedLMHeadCEFn.CHUNK), V), dtype=weight.dtype, device=h_c_src.device)
+            for s in range(0, T, _ChunkedLMHeadCEFn.CHUNK):
+                e = min(s + _ChunkedLMHeadCEFn.CHUNK, T)
+                gl_c = g_neg[s:e]
+                if not bool(gl_c.any()):
+                    if dh is not None:
+                        dh[s:e].zero_()
+                    continue
+                n_rows = e - s
+                hc = h_c_src[s:e].to(weight.dtype)
+                logits_c = logits_buf[:n_rows]
+                torch.matmul(hc, weight.t(), out=logits_c)
+                if bias is not None:
+                    logits_c.add_(bias)
+                # Overwrite logits_c in-place with dlogits (zero extra vocab buffer!)
+                _online_ce_inplace_bwd_kernel[(n_rows,)](
+                    logits_c, targets[s:e], lse_all[s:e], gl_c,
+                    logits_c.stride(0), V, logit_scale,
+                    BLOCK_V=4096, num_warps=8,
+                )
+                if dh is not None:
+                    if dh.dtype == weight.dtype:
+                        torch.matmul(logits_c, weight, out=dh[s:e])
+                    else:
+                        dh[s:e] = torch.matmul(logits_c, weight).to(dh.dtype)
+                if dw is not None:
+                    dw.addmm_(logits_c.t(), hc)
+                if db is not None:
+                    db.add_(logits_c.float().sum(dim=0).to(bias.dtype))
+            del logits_buf
+
+        return dh, dw, db, None, None, None
+
+
+def patch_lm_head_for_packing(model: torch.nn.Module) -> bool:
+    """Patch ``model.lm_head.forward`` so packed forwards with ``packed_ids`` compute
+    shifted log-probs (and optional entropy) in 4k-token chunks without allocating ``[T, V]``."""
+    from types import MethodType
+
+    lm_head = getattr(model, "lm_head", None)
+    if not isinstance(lm_head, torch.nn.Linear) or getattr(lm_head, "_lumenrl_chunked_patched", False):
+        return False
+
+    orig_forward = lm_head.forward
+
+    def _chunked_lm_head_forward(self: torch.nn.Linear, hidden_states: torch.Tensor):
+        if _cu_seqlens is None or _lm_head_spec is None:
+            return orig_forward(hidden_states)
+        packed_ids, temperature, want_entropy = _lm_head_spec
+        total_real = int(_cu_seqlens[-1].item())
+        h2d = hidden_states.reshape(-1, hidden_states.shape[-1])[:total_real]
+        pids = packed_ids[:total_real]
+        not_last = torch.ones(total_real, dtype=torch.bool, device=h2d.device)
+        not_last[_cu_seqlens[1:].long() - 1] = False
+        targets = torch.empty_like(pids)
+        if total_real > 1:
+            targets[:-1] = pids[1:]
+        if total_real > 0:
+            targets[-1] = 0
+        logit_scale = (1.0 / temperature) if temperature != 1.0 else 1.0
+        neg_losses = _ChunkedLMHeadCEFn.apply(
+            h2d, self.weight, self.bias, targets, logit_scale, want_entropy,
+        )
+        global _lm_head_last_entropy
+        if want_entropy and _lm_head_last_entropy is not None:
+            _lm_head_last_entropy = _lm_head_last_entropy[not_last]
+        else:
+            _lm_head_last_entropy = None
+        # Return a real 1-D Tensor so FSDP2's root post-forward hook attaches
+        # its backward unshard/reduce-scatter hooks to ``CausalLMOutputWithPast.logits``.
+        return neg_losses[not_last]
+
+    lm_head.forward = MethodType(_chunked_lm_head_forward, lm_head)
+    lm_head._lumenrl_chunked_patched = True
+    return True
 
 
 # ---------------------------------------------------------------------------

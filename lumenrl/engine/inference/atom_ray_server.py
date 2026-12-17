@@ -13,8 +13,11 @@ import contextlib
 import gc
 import logging
 import os
+import queue
 import socket
 import sys
+import threading
+import time
 from multiprocessing import shared_memory
 from typing import Any, Optional
 from uuid import uuid4
@@ -57,6 +60,15 @@ class ATOMRayServer:
         # ATOM's preemption counter is cumulative; keep the last reading so
         # each batch can report its own.
         self._preemptions_seen = 0
+        # Single-threaded streaming pump so multiple concurrent `generate_group`
+        # calls continuously feed one continuous-batching engine without locks
+        # or cross-thread mutation of `io_processor` / `core_mgr`.
+        self._stream_cmd_q: queue.Queue = queue.Queue()
+        self._stream_thread: Optional[threading.Thread] = None
+        self._stream_lock = threading.Lock()
+        self._stream_idle_evt = threading.Event()
+        self._stream_idle_evt.set()
+        self._stream_stop = False
 
     async def launch(self) -> bool:
         from atom.rollout.async_engine import AsyncLLMEngine
@@ -288,6 +300,239 @@ class ATOMRayServer:
             })
         return results
 
+    def _ensure_stream_worker(self) -> None:
+        with self._stream_lock:
+            if self._stream_thread is not None and self._stream_thread.is_alive():
+                return
+            self._stream_stop = False
+            t = threading.Thread(
+                target=self._stream_worker_loop,
+                name=f"atom-stream-pump-{self.replica_rank}",
+                daemon=True,
+            )
+            t.start()
+            self._stream_thread = t
+
+    def _stream_worker_loop(self) -> None:
+        groups: dict[str, dict[str, Any]] = {}
+        seq_to_group: dict[int, str] = {}
+        drain_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
+
+        def _notify_drains() -> None:
+            while drain_waiters:
+                lp, ft = drain_waiters.pop()
+                if not ft.done():
+                    lp.call_soon_threadsafe(ft.set_result, True)
+
+        def _handle_cmd(cmd_tuple: tuple) -> None:
+            kind = cmd_tuple[0]
+            if kind == "stop":
+                self._stream_stop = True
+                return
+            if kind == "add":
+                _, gid, p_ids, sp, lp, ft = cmd_tuple
+                try:
+                    if not self.engine.io_processor.has_pending_requests():
+                        self.engine.core_mgr.reset_dp_router()
+                    fanout = self.engine.io_processor.preprocess_fanout(
+                        p_ids, sp, parent_request_id=gid,
+                    )
+                    sids = [s.id for s in fanout]
+                    groups[gid] = {
+                        "prompt": p_ids,
+                        "seq_ids": sids,
+                        "outs": {},
+                        "loop": lp,
+                        "fut": ft,
+                        "aborted": False,
+                    }
+                    for sid in sids:
+                        seq_to_group[sid] = gid
+                    self.engine.core_mgr.keep_finished_outputs = True
+                    self.engine.core_mgr.add_request(fanout)
+                except Exception as exc:  # noqa: BLE001
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_exception, exc)
+                return
+            if kind == "abort_and_drain":
+                _, gids_to_abort, lp, ft = cmd_tuple
+                for gid in gids_to_abort:
+                    g = groups.get(gid)
+                    if g is None or g["aborted"]:
+                        continue
+                    g["aborted"] = True
+                    for sid in g["seq_ids"]:
+                        if sid not in g["outs"]:
+                            try:
+                                self.engine.core_mgr.abort_request(sid)
+                            except Exception:  # noqa: BLE001
+                                pass
+                    if not g["fut"].done():
+                        g["loop"].call_soon_threadsafe(g["fut"].set_result, [])
+                drain_waiters.append((lp, ft))
+
+        def _flush_pending_adds(add_cmds: list[tuple]) -> None:
+            if not add_cmds:
+                return
+            if not self.engine.io_processor.has_pending_requests():
+                self.engine.core_mgr.reset_dp_router()
+            all_fanout = []
+            for _, gid, p_ids, sp, lp, ft in add_cmds:
+                try:
+                    fanout = self.engine.io_processor.preprocess_fanout(
+                        p_ids, sp, parent_request_id=gid,
+                    )
+                    sids = [s.id for s in fanout]
+                    groups[gid] = {
+                        "prompt": p_ids,
+                        "seq_ids": sids,
+                        "outs": {},
+                        "loop": lp,
+                        "fut": ft,
+                        "aborted": False,
+                    }
+                    for sid in sids:
+                        seq_to_group[sid] = gid
+                    all_fanout.extend(fanout)
+                except Exception as exc:  # noqa: BLE001
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_exception, exc)
+            if all_fanout:
+                self.engine.core_mgr.keep_finished_outputs = True
+                self.engine.core_mgr.add_request(all_fanout)
+
+        idle_aborted_since: Optional[float] = None
+        while not self._stream_stop:
+            has_pending = (
+                self.engine is not None
+                and self.engine.io_processor.has_pending_requests()
+            )
+            pending_adds: list[tuple] = []
+            if not has_pending and not groups and self._stream_cmd_q.empty():
+                idle_aborted_since = None
+                _notify_drains()
+                self._stream_idle_evt.set()
+                cmd = self._stream_cmd_q.get()
+                self._stream_idle_evt.clear()
+                if cmd[0] == "add":
+                    pending_adds.append(cmd)
+                    # Brief 2ms coalesce window so a burst of initial Ray RPCs
+                    # enters the engine as ONE unified prefill batch instead of
+                    # staggered prefills that interrupt full-graph decode.
+                    time.sleep(0.002)
+                else:
+                    _handle_cmd(cmd)
+                if self._stream_stop:
+                    break
+
+            while True:
+                try:
+                    cmd = self._stream_cmd_q.get_nowait()
+                except queue.Empty:
+                    break
+                self._stream_idle_evt.clear()
+                if cmd[0] == "add":
+                    pending_adds.append(cmd)
+                else:
+                    _flush_pending_adds(pending_adds)
+                    pending_adds.clear()
+                    _handle_cmd(cmd)
+            if pending_adds:
+                _flush_pending_adds(pending_adds)
+                pending_adds.clear()
+            if self._stream_stop:
+                break
+
+            if self.engine is not None and self.engine.io_processor.has_pending_requests():
+                seqs = self.engine.step()
+                if seqs:
+                    idle_aborted_since = None
+                    outs = self.engine.io_processor.postprocess(seqs)
+                    for sid, out in outs.items():
+                        gid = seq_to_group.pop(sid, None)
+                        if gid is None:
+                            continue
+                        g = groups.get(gid)
+                        if g is None:
+                            continue
+                        g["outs"][sid] = out
+                        if len(g["outs"]) == len(g["seq_ids"]):
+                            groups.pop(gid, None)
+                            if not g["aborted"] and not g["fut"].done():
+                                p_ids = g["prompt"]
+                                res_list: list[dict[str, Any]] = []
+                                for s_id in g["seq_ids"]:
+                                    o = g["outs"][s_id]
+                                    t_ids = list(o.get("token_ids", [])) if isinstance(o, dict) else []
+                                    lps = o.get("logprobs") if isinstance(o, dict) else None
+                                    res_list.append({
+                                        "text": o.get("text", "") if isinstance(o, dict) else "",
+                                        "prompt_token_ids": p_ids,
+                                        "token_ids": t_ids,
+                                        "logprobs": [float(x) for x in lps] if lps is not None else None,
+                                    })
+                                g["loop"].call_soon_threadsafe(g["fut"].set_result, res_list)
+                elif groups and all(g["aborted"] for g in groups.values()):
+                    # Safety valve: if every remaining group was aborted and an
+                    # unscheduled seq was dropped before reaching the core, clear
+                    # stale io_processor bookkeeping after a brief grace window.
+                    now = time.monotonic()
+                    if idle_aborted_since is None:
+                        idle_aborted_since = now
+                    elif now - idle_aborted_since > 1.0:
+                        for gid in list(groups.keys()):
+                            g = groups.pop(gid)
+                            for sid in g["seq_ids"]:
+                                seq_to_group.pop(sid, None)
+                                self.engine.io_processor.requests.pop(sid, None)
+                        idle_aborted_since = None
+
+                if not self.engine.io_processor.has_pending_requests():
+                    for gid in list(groups.keys()):
+                        g = groups.pop(gid)
+                        if not g["fut"].done():
+                            g["loop"].call_soon_threadsafe(g["fut"].set_result, [])
+                    seq_to_group.clear()
+                    self._log_kv_pressure()
+                    _notify_drains()
+            else:
+                if groups:
+                    for gid in list(groups.keys()):
+                        g = groups.pop(gid)
+                        if not g["fut"].done():
+                            g["loop"].call_soon_threadsafe(g["fut"].set_result, [])
+                    seq_to_group.clear()
+                _notify_drains()
+
+    async def generate_group(
+        self,
+        group_id: str,
+        prompt: list[int],
+        n: int,
+        sampling_params: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Non-blocking fan-out of one prompt into ``n`` completions on the shared engine loop."""
+        if self.engine is None:
+            raise RuntimeError("ATOMRayServer.launch() must be called before generate_group().")
+        self._ensure_stream_worker()
+        p_ids = list(prompt)
+        sp = self._build_sampling_params(sampling_params, prompt_length=len(p_ids))
+        if n > 1 and hasattr(sp, "n"):
+            sp.n = int(n)
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._stream_cmd_q.put(("add", group_id, p_ids, sp, loop, fut))
+        return await fut
+
+    async def abort_groups(self, group_ids: list[str]) -> bool:
+        """Abort any in-flight sequences for ``group_ids`` and wait until the engine is idle."""
+        if self.engine is None or self._stream_thread is None or not self._stream_thread.is_alive():
+            return True
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._stream_cmd_q.put(("abort_and_drain", list(group_ids), loop, fut))
+        return await fut
+
     def _log_kv_pressure(self) -> None:
         """Report how hard this batch leaned on the KV pool.
 
@@ -378,6 +623,7 @@ class ATOMRayServer:
     ) -> bool:
         if self.engine is None:
             raise RuntimeError("ATOMRayServer.launch() must be called before weight sync.")
+        self._stream_idle_evt.wait(timeout=30.0)
         # Newer ATOM scopes a multi-bucket sync to one session (one sync id,
         # one failure fence, one FINISH) and refuses non-final buckets outside it.
         session = getattr(self.engine.core_mgr, "weight_sync_session", None)
@@ -711,6 +957,7 @@ class ATOMReplicaManager:
         logger.info("ATOMReplicaManager: colocation infos = %s", infos)
 
         atom_tp = int(self.engine_kwargs.get("tensor_parallel_size", 1) or 1)
+        self.tensor_parallel_size = atom_tp
         num_workers = len(infos)
         if num_workers % atom_tp != 0:
             raise ValueError(
@@ -736,7 +983,9 @@ class ATOMReplicaManager:
             gpu_ids_str = ",".join(all_gpu_ids)
 
             nccl_port = 29500 + r
-            disable_custom_ar = os.environ.get("LUMENRL_DISABLE_CUSTOM_AR", "1" if atom_tp > 1 else "0")
+            is_mxfp4_rollout = bool(self.engine_kwargs.get("lumenrl_mxfp4"))
+            default_disable_ca = "0" if is_mxfp4_rollout else ("1" if atom_tp > 1 else "0")
+            disable_custom_ar = os.environ.get("LUMENRL_DISABLE_CUSTOM_AR", default_disable_ca)
             env_vars = {
                 "CUDA_VISIBLE_DEVICES": gpu_ids_str,
                 "HIP_VISIBLE_DEVICES": gpu_ids_str,
@@ -750,6 +999,9 @@ class ATOMReplicaManager:
                 "LUMEN_REPLICA_RANK": str(r),
                 "LUMEN_RAY_JOB_ID": str(job_id),
             }
+            if is_mxfp4_rollout:
+                env_vars["PYTORCH_CUDA_ALLOC_CONF"] = ""
+                env_vars["PYTORCH_HIP_ALLOC_CONF"] = ""
             if true_vocab_size is not None:
                 env_vars["LUMENRL_ATOM_TRUE_VOCAB_SIZE"] = str(true_vocab_size)
             if dynamo_required:
@@ -809,9 +1061,11 @@ class ATOMReplicaManager:
             "0" if dynamo_required else "<inherited>",
             os.environ.get("TORCHDYNAMO_DISABLE", "<unset>"),
         )
-        for i, s in enumerate(self.servers):
-            ray.get(s.launch.remote())
-            logger.info("ATOMReplicaManager: replica %d/%d launched.", i + 1, num_replicas)
+        logger.info(
+            "ATOMReplicaManager: launching %d replicas concurrently...",
+            num_replicas,
+        )
+        ray.get([s.launch.remote() for s in self.servers])
         logger.info(
             "ATOMReplicaManager: launched %d colocated rollout replicas (atom_tp=%d, workers=%d).",
             num_replicas, atom_tp, num_workers,

@@ -6,8 +6,10 @@ policies differ only by accumulation order.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -18,9 +20,38 @@ _LUT: dict[torch.device, torch.Tensor] = {}
 _H16_SIGN: dict[torch.device, torch.Tensor] = {}
 _SR_SEED = itertools.count(int.from_bytes(os.urandom(3), "little"))
 
+# Step-scoped FP4 weight cache for multi-micro-batch actor forward/recompute/backward
+# within one optimizer step (weights are invariant until optimizer.step()).
+_STEP_CACHE_EPOCH = 0
+_STEP_CACHE_ACTIVE = False
+_STEP_CACHE_SLOTS: list[dict[str, Any]] = []
+
+
+@contextlib.contextmanager
+def mxfp4_step_weight_cache():
+    """Cache quantized + preshuffled weights across micro-batches & checkpoint recomputes
+    within a single optimizer step, then immediately release all buffers on exit."""
+    global _STEP_CACHE_EPOCH, _STEP_CACHE_ACTIVE
+    _STEP_CACHE_EPOCH += 1
+    prev = _STEP_CACHE_ACTIVE
+    _STEP_CACHE_ACTIVE = True
+    try:
+        yield
+    finally:
+        _STEP_CACHE_ACTIVE = prev
+        if not prev:
+            for slot in _STEP_CACHE_SLOTS:
+                slot.clear()
+            _STEP_CACHE_SLOTS.clear()
+
 
 def _seed() -> int:
     return next(_SR_SEED) % (1 << 31)
+
+
+def can_preshuffle(n: int, k: int) -> bool:
+    """Preshuffled ASM/Triton FP4 kernels require N % 16 == 0 and K % 256 == 0."""
+    return (n % 16 == 0) and (k >= 256) and (k % 256 == 0)
 
 
 def quantize(x: torch.Tensor, *, stochastic: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
@@ -33,6 +64,18 @@ def quantize(x: torch.Tensor, *, stochastic: bool = False) -> tuple[torch.Tensor
     else:
         p, s = dynamic_mxfp4_quant(x, scaling_mode="even")
     return p.view(torch.uint8), s.view(torch.uint8)
+
+
+def quantize_weight_preshuffled(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Quantize BF16 weight ``[N, K]`` and preshuffle into the shared ASM/Triton layout."""
+    from aiter import dtypes
+    from aiter.ops.shuffle import shuffle_weight
+    from lumenrl.quantization.mxfp4_kernels import shuffle_scale_fast
+
+    wp, ws = quantize(w.to(torch.bfloat16))
+    w_asm = shuffle_weight(wp.view(dtypes.fp4x2), layout=(16, 16))
+    ws_asm = shuffle_scale_fast(ws).view(dtypes.fp8_e8m0)
+    return w_asm, ws_asm
 
 
 def dequantize(packed: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
@@ -61,6 +104,68 @@ def gemm(
     return gemm_afp4wfp4(a, w, a_scale, w_scale, out_dtype, y)[:m]
 
 
+def _pad_rows(t: torch.Tensor, rows: int) -> torch.Tensor:
+    return t if t.shape[0] == rows else F.pad(t, (0, 0, 0, rows - t.shape[0]))
+
+
+def linear_preshuffled(
+    x: torch.Tensor,
+    w_asm: torch.Tensor,
+    ws_asm: torch.Tensor,
+    resq: bool,
+) -> torch.Tensor:
+    """Fast MXFP4 linear over preshuffled weights (ASM/CK for large M, split-K Triton for small M).
+
+    Bit-identical to the unfused ``bf16(Q(x) @ W) + bf16(Q(res) @ W)`` path across all M.
+    """
+    import aiter
+    from aiter import dtypes
+    from aiter.ops.triton.gemm.basic.gemm_afp4wfp4 import gemm_afp4wfp4_preshuffle
+    from lumenrl.quantization.mxfp4_kernels import (
+        resq_quantize_preshuffled,
+        shuffle_scale_fast,
+    )
+
+    x2 = x.reshape(-1, x.shape[-1])
+    if x2.dtype != torch.bfloat16:
+        x2 = x2.to(torch.bfloat16)
+    m, k = x2.shape
+    n = w_asm.shape[0]
+
+    if resq:
+        m2 = 2 * m
+        if m2 >= 32:
+            sp, ss_shuf, _ = resq_quantize_preshuffled(x2, pad_packed_32=True, need_raw_main_scale=False)
+            y2 = aiter.gemm_a4w4(
+                sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )
+            y = y2[:m] + y2[m:m2]
+        else:
+            sp, ss_shuf, _ = resq_quantize_preshuffled(x2, pad_packed_32=False, need_raw_main_scale=False)
+            w_triton = w_asm.view(torch.uint8).view(n // 16, (k // 2) * 16)
+            ws_stripe = ws_asm.view(torch.uint8).view(-1, ws_asm.shape[-1] * 32)
+            y2 = gemm_afp4wfp4_preshuffle(sp, w_triton, ss_shuf, ws_stripe, dtype=torch.bfloat16)
+            y = y2[:m] + y2[m:m2]
+    else:
+        p, s = quantize(x2)
+        if m >= 256:
+            p_pad = _pad_rows(p, -(-m // BLOCK) * BLOCK)
+            s_shuf = shuffle_scale_fast(s).view(dtypes.fp8_e8m0)
+            y = aiter.gemm_a4w4(
+                p_pad.view(dtypes.fp4x2), w_asm, s_shuf, ws_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )[:m]
+        else:
+            w_triton = w_asm.view(torch.uint8).view(n // 16, (k // 2) * 16)
+            ws_stripe = ws_asm.view(torch.uint8).view(-1, ws_asm.shape[-1] * 32)
+            s_sh = s if m < 32 else shuffle_scale_fast(s)
+            xs_in = s_sh if m < 32 else s_sh.view(-1, s_sh.shape[-1] * 32)
+            y = gemm_afp4wfp4_preshuffle(p, w_triton, xs_in, ws_stripe, dtype=torch.bfloat16)
+
+    return y.to(x.dtype).view(*x.shape[:-1], n)
+
+
 def _operands(x2: torch.Tensor, resq: bool) -> tuple[torch.Tensor, torch.Tensor]:
     if not resq:
         return quantize(x2)
@@ -73,31 +178,20 @@ def _gemm_operands(p, s, w, w_scale, m: int, dtype: torch.dtype) -> torch.Tensor
     y = gemm(p, s, w, w_scale)
     if p.shape[0] == m:
         return y.to(dtype)
-    # ResQ stacks the residual under the activation so one GEMM reads W once.
     return (y[:m].float() + y[m:].float()).to(dtype)
 
 
 def linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor, resq: bool) -> torch.Tensor:
-    """``Q(x) @ W`` and, with ``resq``, ``+ Q(x - dQ(Q(x))) @ W``.
-
-    With ``resq=True`` uses a dual-activation FP4 GEMM: W is read once per output
-    tile and fed to two ``dot_scaled`` MACs (main + residual) with separate fp32
-    accumulators, each rounded to bf16 before adding.  Bit-identical to
-    ``bf16(main @ W) + bf16(res @ W)`` and ~1.3-1.9x faster on the full forward
-    (the fused quant kernel produces the two operands in one pass, and the dual
-    GEMM replaces the stack + 2M output + split/sum with a single [M, N] write).
-    """
+    """``Q(x) @ W`` and, with ``resq``, ``+ Q(x - dQ(Q(x))) @ W`` (unshuffled weight entry)."""
     x2 = x.reshape(-1, x.shape[-1])
     if not resq:
         p, s = quantize(x2)
-        return gemm(p, s, w, w_scale).to(x2.dtype).view(*x.shape[:-1], w.shape[0])
-    # ResQ: fused quant produces stacked [2M, K/2]; split and use dual-A GEMM.
+        return gemm(p, s, w, w_scale).to(x.dtype).view(*x.shape[:-1], w.shape[0])
     from lumenrl.quantization.mxfp4_kernels import resq_gemm, resq_quantize
-    stacked_p, stacked_s = resq_quantize(x2)
+
     m = x2.shape[0]
-    main_p, res_p = stacked_p[:m], stacked_p[m:]
-    main_s, res_s = stacked_s[:m], stacked_s[m:]
-    return resq_gemm(main_p, res_p, w, main_s, res_s, w_scale).view(*x.shape[:-1], w.shape[0])
+    sp, ss = resq_quantize(x2)
+    return resq_gemm(sp[:m], sp[m:], w, ss[:m], ss[m:], w_scale).to(x.dtype).view(*x.shape[:-1], w.shape[0])
 
 
 def _h16_sign(device: torch.device) -> torch.Tensor:
@@ -108,56 +202,305 @@ def _h16_sign(device: torch.device) -> torch.Tensor:
     return sign
 
 
-def _pad_rows(t: torch.Tensor, rows: int) -> torch.Tensor:
-    return t if t.shape[0] == rows else F.pad(t, (0, 0, 0, rows - t.shape[0]))
-
-
 class MXFP4Linear(torch.autograd.Function):
     """Native MXFP4 linear with an FP4 backward.
 
-    Forward runs the rollout's recipe (incl. ResQ). Gradients follow the main
-    ``Q(x) @ Q(W)`` term only: the ResQ activation residual has no activation
-    gradient under the straight-through estimator, so dropping it leaves dgrad
-    unbiased. dgrad uses stochastically rounded gradients against an
-    independently quantized W.T; wgrad rotates the token axis of both operands
-    by a signed Hadamard-16 before quantizing them.
+    Uses preshuffled ASM/CK ``gemm_a4w4`` for large token counts and caches
+    quantized weights across micro-batches & activation-checkpoint recomputes
+    when ``mxfp4_step_weight_cache()`` is active.
     """
 
     @staticmethod
-    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, resq: bool) -> torch.Tensor:
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, resq: bool, cache_slot: dict[str, Any] | None = None) -> torch.Tensor:
+        import aiter
+        from aiter import dtypes
+        from lumenrl.quantization.mxfp4_kernels import (
+            resq_quantize,
+            resq_quantize_preshuffled,
+            shuffle_scale_fast,
+        )
+
         x2 = x.reshape(-1, x.shape[-1]).to(torch.bfloat16)
-        m = x2.shape[0]
-        wp, ws = quantize(weight.to(torch.bfloat16))
-        p, s = _operands(x2, resq)
-        ctx.save_for_backward(p[:m], s[:m].contiguous(), weight)
+        m, k = x2.shape
+        n = weight.shape[0]
+        use_preshuf = can_preshuffle(n, k) and ((2 * m if resq else m) >= 256)
+
+        ctx.cache_slot = cache_slot
         ctx.x_shape, ctx.x_dtype = x.shape, x.dtype
+
+        if use_preshuf:
+            w_asm = ws_asm = None
+            if _STEP_CACHE_ACTIVE and cache_slot is not None:
+                if cache_slot.get("epoch") != _STEP_CACHE_EPOCH:
+                    cache_slot.clear()
+                    cache_slot["epoch"] = _STEP_CACHE_EPOCH
+                    _STEP_CACHE_SLOTS.append(cache_slot)
+                pair = cache_slot.get("fwd")
+                if pair is not None:
+                    w_asm, ws_asm = pair
+            if w_asm is None:
+                w_asm, ws_asm = quantize_weight_preshuffled(weight)
+                if _STEP_CACHE_ACTIVE and cache_slot is not None:
+                    cache_slot["fwd"] = (w_asm, ws_asm)
+
+            if resq:
+                m2 = 2 * m
+                sp, ss_shuf, raw_s = resq_quantize_preshuffled(
+                    x2, pad_packed_32=True, need_raw_main_scale=True,
+                )
+                ctx.save_for_backward(sp[:m], raw_s, weight)
+                y2 = aiter.gemm_a4w4(
+                    sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
+                    dtype=dtypes.bf16, bpreshuffle=True,
+                )
+                return (y2[:m] + y2[m:m2]).view(*x.shape[:-1], n).to(x.dtype)
+
+            xp, xs = quantize(x2)
+            ctx.save_for_backward(xp, xs, weight)
+            xp_pad = _pad_rows(xp, -(-m // BLOCK) * BLOCK)
+            xs_shuf = shuffle_scale_fast(xs).view(dtypes.fp8_e8m0)
+            y = aiter.gemm_a4w4(
+                xp_pad.view(dtypes.fp4x2), w_asm, xs_shuf, ws_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )[:m]
+            return y.view(*x.shape[:-1], n).to(x.dtype)
+
+        wp, ws = quantize(weight.to(torch.bfloat16))
         if resq:
-            from lumenrl.quantization.mxfp4_kernels import resq_gemm
-            return resq_gemm(p[:m], p[m:], wp, s[:m], s[m:], ws).view(*x.shape[:-1], weight.shape[0])
-        return gemm(p, s, wp, ws).to(x2.dtype).view(*x.shape[:-1], weight.shape[0])
+            sp, ss = resq_quantize(x2)
+            ctx.save_for_backward(sp[:m], ss[:m].contiguous(), weight)
+            y2 = gemm(sp, ss, wp, ws)
+            return (y2[:m] + y2[m : 2 * m]).view(*x.shape[:-1], n).to(x.dtype)
+        xp, xs = quantize(x2)
+        ctx.save_for_backward(xp, xs, weight)
+        return gemm(xp, xs, wp, ws).view(*x.shape[:-1], n).to(x.dtype)
 
     @staticmethod
     def backward(ctx, dy: torch.Tensor):
+        import aiter
+        from aiter import dtypes
+        from aiter.ops.shuffle import shuffle_weight
         from aiter.ops.triton.quant.dequant_hadamard_quant_mxfp4 import (
             dequant_hadamard_quant_mxfp4,
         )
         from aiter.ops.triton.quant.fused_quant_transpose_hadamard_mxfp4 import (
             fused_quant_transpose_hadamard_mxfp4,
         )
+        from lumenrl.quantization.mxfp4_kernels import shuffle_scale_fast
 
         xp, xs, weight = ctx.saved_tensors
+        cache_slot = ctx.cache_slot
         dy2 = dy.reshape(-1, dy.shape[-1]).to(torch.bfloat16)
-        m = dy2.shape[0]
+        m, n = dy2.shape
+        k = weight.shape[1]
         rows = -(-m // BLOCK) * BLOCK
         sign = _h16_sign(dy.device)
         gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
             _pad_rows(dy2, rows).contiguous(), sign,
             use_sr_row=True, use_sr_transposed=True, philox_seed=_seed(),
         )
-        wtp, wts = quantize(weight.to(torch.bfloat16).t())
-        dx = gemm(gp, gs, wtp, wts)[:m].view(ctx.x_shape).to(ctx.x_dtype)
+
+        # dgrad: [rows, N] @ [K, N]^T -> [rows, K]
+        if can_preshuffle(k, n) and rows >= 256:
+            wt_asm = wts_asm = None
+            if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
+                pair = cache_slot.get("bwd")
+                if pair is not None:
+                    wt_asm, wts_asm = pair
+            if wt_asm is None:
+                wt_asm, wts_asm = quantize_weight_preshuffled(weight.to(torch.bfloat16).t())
+                if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
+                    cache_slot["bwd"] = (wt_asm, wts_asm)
+            gs_shuf = shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+            dx = aiter.gemm_a4w4(
+                gp.view(dtypes.fp4x2), wt_asm, gs_shuf, wts_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )[:m].view(ctx.x_shape).to(ctx.x_dtype)
+        else:
+            wtp, wts = quantize(weight.to(torch.bfloat16).t())
+            dx = gemm(gp, gs, wtp, wts)[:m].view(ctx.x_shape).to(ctx.x_dtype)
+
         dw = None
         if ctx.needs_input_grad[1]:
             xtp, xts = dequant_hadamard_quant_mxfp4(_pad_rows(xp, rows), _pad_rows(xs, rows), sign)
-            dw = gemm(gtp, gts, xtp, xts).to(weight.dtype)
-        return dx, dw, None
+            if can_preshuffle(k, rows) and n >= 256:
+                xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
+                xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
+                dw = aiter.gemm_a4w4(
+                    gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                    dtype=dtypes.bf16, bpreshuffle=True,
+                )[:n].to(weight.dtype)
+            else:
+                dw = gemm(gtp, gts, xtp, xts).to(weight.dtype)
+        return dx, dw, None, None
+
+
+def _merged_fwd_core(ctx, x: torch.Tensor, weights: tuple[torch.Tensor, ...], resq: bool, cache_slot: dict[str, Any] | None):
+    import aiter
+    from aiter import dtypes
+    from lumenrl.quantization.mxfp4_kernels import (
+        resq_quantize,
+        resq_quantize_preshuffled,
+        shuffle_scale_fast,
+    )
+
+    sizes = tuple(int(w.shape[0]) for w in weights)
+    ctx.sizes = sizes
+    ctx.cache_slot = cache_slot
+    ctx.x_shape, ctx.x_dtype = x.shape, x.dtype
+
+    x2 = x.reshape(-1, x.shape[-1]).to(torch.bfloat16)
+    m, k = x2.shape
+    n = sum(sizes)
+    use_preshuf = can_preshuffle(n, k) and ((2 * m if resq else m) >= 256)
+
+    if use_preshuf:
+        w_asm = ws_asm = None
+        if _STEP_CACHE_ACTIVE and cache_slot is not None:
+            if cache_slot.get("epoch") != _STEP_CACHE_EPOCH:
+                cache_slot.clear()
+                cache_slot["epoch"] = _STEP_CACHE_EPOCH
+                _STEP_CACHE_SLOTS.append(cache_slot)
+            pair = cache_slot.get("fwd")
+            if pair is not None:
+                w_asm, ws_asm = pair
+        if w_asm is None:
+            w_cat = torch.cat([w.to(torch.bfloat16) for w in weights], dim=0)
+            w_asm, ws_asm = quantize_weight_preshuffled(w_cat)
+            del w_cat
+            if _STEP_CACHE_ACTIVE and cache_slot is not None:
+                cache_slot["fwd"] = (w_asm, ws_asm)
+
+        if resq:
+            m2 = 2 * m
+            sp, ss_shuf, raw_s = resq_quantize_preshuffled(x2, pad_packed_32=True, need_raw_main_scale=True)
+            ctx.save_for_backward(sp[:m], raw_s, *weights)
+            y2 = aiter.gemm_a4w4(
+                sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )
+            y = (y2[:m] + y2[m:m2]).view(*x.shape[:-1], n).to(x.dtype)
+        else:
+            xp, xs = quantize(x2)
+            ctx.save_for_backward(xp, xs, *weights)
+            xp_pad = _pad_rows(xp, -(-m // BLOCK) * BLOCK)
+            xs_shuf = shuffle_scale_fast(xs).view(dtypes.fp8_e8m0)
+            y = aiter.gemm_a4w4(
+                xp_pad.view(dtypes.fp4x2), w_asm, xs_shuf, ws_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )[:m].view(*x.shape[:-1], n).to(x.dtype)
+        return y.split(sizes, dim=-1)
+
+    w_cat = torch.cat([w.to(torch.bfloat16) for w in weights], dim=0)
+    wp, ws = quantize(w_cat)
+    del w_cat
+    if resq:
+        sp, ss = resq_quantize(x2)
+        ctx.save_for_backward(sp[:m], ss[:m].contiguous(), *weights)
+        y2 = gemm(sp, ss, wp, ws)
+        y = (y2[:m] + y2[m : 2 * m]).view(*x.shape[:-1], n).to(x.dtype)
+    else:
+        xp, xs = quantize(x2)
+        ctx.save_for_backward(xp, xs, *weights)
+        y = gemm(xp, xs, wp, ws).view(*x.shape[:-1], n).to(x.dtype)
+    return y.split(sizes, dim=-1)
+
+
+def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
+    import aiter
+    from aiter import dtypes
+    from aiter.ops.shuffle import shuffle_weight
+    from aiter.ops.triton.quant.dequant_hadamard_quant_mxfp4 import (
+        dequant_hadamard_quant_mxfp4,
+    )
+    from aiter.ops.triton.quant.fused_quant_transpose_hadamard_mxfp4 import (
+        fused_quant_transpose_hadamard_mxfp4,
+    )
+    from lumenrl.quantization.mxfp4_kernels import shuffle_scale_fast
+
+    saved = ctx.saved_tensors
+    xp, xs = saved[0], saved[1]
+    weights = saved[2:]
+    sizes = ctx.sizes
+    cache_slot = ctx.cache_slot
+
+    dy_cat = torch.cat([d.reshape(-1, d.shape[-1]).to(torch.bfloat16) for d in dys], dim=-1)
+    m, n = dy_cat.shape
+    k = weights[0].shape[1]
+    rows = -(-m // BLOCK) * BLOCK
+    sign = _h16_sign(dy_cat.device)
+    gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
+        _pad_rows(dy_cat, rows).contiguous(), sign,
+        use_sr_row=True, use_sr_transposed=True, philox_seed=_seed(),
+    )
+    del dy_cat
+
+    if can_preshuffle(k, n) and rows >= 256:
+        wt_asm = wts_asm = None
+        if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
+            pair = cache_slot.get("bwd")
+            if pair is not None:
+                wt_asm, wts_asm = pair
+        if wt_asm is None:
+            w_cat_t = torch.cat([w.to(torch.bfloat16) for w in weights], dim=0).t()
+            wt_asm, wts_asm = quantize_weight_preshuffled(w_cat_t)
+            del w_cat_t
+            if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
+                cache_slot["bwd"] = (wt_asm, wts_asm)
+        gs_shuf = shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+        dx = aiter.gemm_a4w4(
+            gp.view(dtypes.fp4x2), wt_asm, gs_shuf, wts_asm,
+            dtype=dtypes.bf16, bpreshuffle=True,
+        )[:m].view(ctx.x_shape).to(ctx.x_dtype)
+    else:
+        w_cat_t = torch.cat([w.to(torch.bfloat16) for w in weights], dim=0).t()
+        wtp, wts = quantize(w_cat_t)
+        del w_cat_t
+        dx = gemm(gp, gs, wtp, wts)[:m].view(ctx.x_shape).to(ctx.x_dtype)
+
+    dws = [None] * len(weights)
+    if any(ctx.needs_input_grad[1 : 1 + len(weights)]):
+        xtp, xts = dequant_hadamard_quant_mxfp4(_pad_rows(xp, rows), _pad_rows(xs, rows), sign)
+        if can_preshuffle(k, rows) and n >= 256:
+            xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
+            xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+            gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+            gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
+            dw_cat = aiter.gemm_a4w4(
+                gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                dtype=dtypes.bf16, bpreshuffle=True,
+            )[:n]
+        else:
+            dw_cat = gemm(gtp, gts, xtp, xts)
+        for idx, chunk in enumerate(dw_cat.split(sizes, dim=0)):
+            if ctx.needs_input_grad[1 + idx]:
+                dws[idx] = chunk.to(weights[idx].dtype)
+    return dx, *dws
+
+
+class MXFP4Merged2Linear(torch.autograd.Function):
+    """Fused 2-way shared-input MXFP4 linear (e.g. ``gate_proj`` + ``up_proj``)."""
+
+    @staticmethod
+    def forward(ctx, x, w1, w2, resq: bool, cache_slot=None):
+        return _merged_fwd_core(ctx, x, (w1, w2), resq, cache_slot)
+
+    @staticmethod
+    def backward(ctx, dy1, dy2):
+        dx, dw1, dw2 = _merged_bwd_core(ctx, (dy1, dy2))
+        return dx, dw1, dw2, None, None
+
+
+class MXFP4Merged3Linear(torch.autograd.Function):
+    """Fused 3-way shared-input MXFP4 linear (e.g. ``q_proj`` + ``k_proj`` + ``v_proj``)."""
+
+    @staticmethod
+    def forward(ctx, x, w1, w2, w3, resq: bool, cache_slot=None):
+        return _merged_fwd_core(ctx, x, (w1, w2, w3), resq, cache_slot)
+
+    @staticmethod
+    def backward(ctx, dy1, dy2, dy3):
+        dx, dw1, dw2, dw3 = _merged_bwd_core(ctx, (dy1, dy2, dy3))
+        return dx, dw1, dw2, dw3, None, None

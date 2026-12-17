@@ -461,6 +461,7 @@ class LumenActorWorker(BaseWorker):
 
         from lumenrl.engine.training.packing import (
             PackingContext,
+            consume_packed_lm_head_entropy,
             pack_sequences,
             packed_token_entropy,
             packed_token_log_probs,
@@ -537,8 +538,10 @@ class LumenActorWorker(BaseWorker):
                     r3_idx, r3_valid = self._pack_routing_chunk(
                         routing_rows[lo:hi] if routing_rows else None, packed,
                     )
-                    with PackingContext(packed.cu_seqlens, packed.max_seqlen), \
-                            RoutingReplayContext(r3_idx, r3_valid):
+                    with PackingContext(
+                        packed.cu_seqlens, packed.max_seqlen,
+                        packed_ids=packed.input_ids, temperature=temperature, want_entropy=want_entropy,
+                    ), RoutingReplayContext(r3_idx, r3_valid):
                         outputs = module(
                             input_ids=packed.input_ids,
                             position_ids=packed.position_ids,
@@ -546,22 +549,33 @@ class LumenActorWorker(BaseWorker):
                             use_cache=False,
                         )
                         logits = outputs.logits if hasattr(outputs, "logits") else outputs
-                        logits = logits.squeeze(0)
-                        flat_lp = packed_token_log_probs(
-                            logits, packed.input_ids.squeeze(0), packed.cu_seqlens,
-                            temperature=temperature,
-                        )
-                        token_lp = unpack_log_probs(
-                            flat_lp, packed.cu_seqlens, packed.seq_lens, S,
-                        )
-                        if want_entropy:
-                            flat_ent = packed_token_entropy(
-                                logits, packed.cu_seqlens,
-                                temperature=temperature, upcast=True,
+                        if isinstance(logits, torch.Tensor) and logits.dim() == 1:
+                            flat_lp = logits
+                            token_lp = unpack_log_probs(
+                                flat_lp, packed.cu_seqlens, packed.seq_lens, S,
                             )
-                            token_ent = unpack_log_probs(
-                                flat_ent, packed.cu_seqlens, packed.seq_lens, S,
+                            flat_ent = consume_packed_lm_head_entropy()
+                            if want_entropy and flat_ent is not None:
+                                token_ent = unpack_log_probs(
+                                    flat_ent, packed.cu_seqlens, packed.seq_lens, S,
+                                )
+                        else:
+                            logits = logits.squeeze(0)
+                            flat_lp = packed_token_log_probs(
+                                logits, packed.input_ids.squeeze(0), packed.cu_seqlens,
+                                temperature=temperature,
                             )
+                            token_lp = unpack_log_probs(
+                                flat_lp, packed.cu_seqlens, packed.seq_lens, S,
+                            )
+                            if want_entropy:
+                                flat_ent = packed_token_entropy(
+                                    logits, packed.cu_seqlens,
+                                    temperature=temperature, upcast=True,
+                                )
+                                token_ent = unpack_log_probs(
+                                    flat_ent, packed.cu_seqlens, packed.seq_lens, S,
+                                )
                         if i < n_rows:
                             lp_parts.append(token_lp)
                             if want_entropy:
@@ -616,6 +630,8 @@ class LumenActorWorker(BaseWorker):
         # inflating entropy ~7x.
         data["use_packed_forward"] = True
         data["temperature"] = float(batch.meta.get("temperature", 1.0) or 1.0)
+        if batch.meta.get("calculate_entropy", False):
+            data["calculate_entropy"] = True
         # Pack micros to the same token budget verl uses for
         # ppo_max_token_len_per_gpu. Falls back to one row per micro only if the
         # budget is unset.
@@ -744,11 +760,14 @@ class LumenActorWorker(BaseWorker):
         algo_name = str(meta.get("algorithm", "dapo")).lower()
 
         old_logp = data.get("old_log_probs")
+        fused_onpolicy = bool(meta.get("fuse_onpolicy_old_lp", False))
+        if old_logp is None and fused_onpolicy:
+            old_logp = token_log_probs.detach()
         adv = data.get("advantages")
         if old_logp is None or adv is None:
             shift_labels = data["input_ids"][:, 1:].contiguous().to(dev)
             loss = F.cross_entropy(token_log_probs.reshape(-1, token_log_probs.shape[-1]) if token_log_probs.dim() == 3 else token_log_probs.reshape(-1), shift_labels.reshape(-1))
-            return loss, {"loss": float(loss.detach())}
+            return loss, {"loss": loss.detach()}
 
         # response mask aligned to [., L]
         resp_mask = data.get("response_mask")
@@ -788,6 +807,19 @@ class LumenActorWorker(BaseWorker):
             ris = ris.to(dev)
             if ris.dim() > 1 and ris.shape[-1] != L:
                 ris = ris[..., :L]
+        elif fused_onpolicy and meta.get("rollout_is_level") == "token" and data.get("rollout_log_probs") is not None:
+            with torch.no_grad():
+                rlp_in = data["rollout_log_probs"].to(dev)[..., :L]
+                upper_t = meta.get("rollout_is_upper")
+                lower_t = meta.get("rollout_is_lower")
+                log_ratio = (old_logp.float() - rlp_in.float()) * (mask if mask is not None else 1.0)
+                ris = torch.exp(log_ratio.clamp(-20.0, 20.0))
+                if upper_t is not None:
+                    ris = ris.clamp(max=float(upper_t))
+                if lower_t is not None:
+                    ris = ris.clamp(min=float(lower_t))
+                if mask is not None:
+                    ris = ris * mask
 
         if algo_name == AlgorithmName.DAPO.value:
             loss = asymmetric_clip_loss(
@@ -832,53 +864,44 @@ class LumenActorWorker(BaseWorker):
         # outlier sequences and make core/kl look much noisier than verl.
         #   ppo_kl          = Σ(old_logp - new_logp) / Σtok  -> verl actor/ppo_kl
         #   rollout_corr/kl = Σ(rollout_logp - new_logp) / Σtok -> verl rollout_corr/kl
-        out_metrics = {"loss": float(loss.detach())}
+        out_metrics: dict[str, Any] = {"loss": loss.detach()}
         if mask is not None:
             with torch.no_grad():
-                tok = float(mask.sum())
-                out_metrics["ppo_kl_sum"] = float(((old_logp - token_log_probs) * mask).sum())
+                tok = mask.sum()
+                out_metrics["ppo_kl_sum"] = ((old_logp - token_log_probs) * mask).sum()
                 out_metrics["ppo_kl_tok"] = tok
+                ent_t = model_output.get("entropy")
+                if ent_t is not None:
+                    ent_c = ent_t[..., :L]
+                    out_metrics["entropy_sum"] = (ent_c * mask).sum()
+                    out_metrics["entropy_tok"] = tok
+                if ris is not None and fused_onpolicy:
+                    out_metrics["rollout_is_sum"] = (ris * mask).sum()
+                    out_metrics["rollout_is_tok"] = tok
                 rlp = data.get("rollout_log_probs")
                 if rlp is not None:
                     rlp = rlp.to(dev)[..., :L]
                     delta = (rlp - token_log_probs) * mask
-                    out_metrics["rollout_corr_kl_sum"] = float(delta.sum())
+                    out_metrics["rollout_corr_kl_sum"] = delta.sum()
                     out_metrics["rollout_corr_kl_tok"] = tok
                     out_metrics.update(self._mismatch_metrics(delta, mask, tok))
         return loss, out_metrics
 
     @staticmethod
-    def _mismatch_metrics(delta, mask, tok: float) -> dict[str, float]:
-        """Train/rollout mismatch diagnostics beyond the signed mean.
-
-        ``rollout_corr/kl`` is a SIGNED mean, so symmetric per-token disagreement
-        cancels inside it. On a routed-expert model it hid an order of magnitude:
-        measured mean |delta| 0.0226 behind a signed mean of 0.0019, because
-        train/rollout expert-selection flips are large but unbiased. These are the
-        quantities that do not cancel.
-
-        Everything is returned as a SUM plus its denominator so the controller can
-        form a global token-weighted (or sequence-weighted) mean; per-micro and
-        per-worker averaging of both parts leaves the ratio exact.
-        """
-        # exp() of a log-ratio: clamp so a pathological sequence cannot turn the
-        # whole metric into inf and hide the rest.
+    def _mismatch_metrics(delta, mask, tok) -> dict[str, Any]:
+        """Train/rollout mismatch diagnostics (kept as 0-dim GPU tensors during
+        micro-batching to avoid host-sync stalls; converted at batch end)."""
         w = torch.exp(delta.clamp(-10.0, 10.0))
         seq_delta = delta.sum(dim=-1).clamp(-10.0, 10.0)
         w_seq = torch.exp(seq_delta)
         n_seq = float(delta.shape[0])
         return {
-            # mean |delta|: the magnitude that the signed mean cancels away
-            "mismatch_abs_sum": float(delta.abs().sum()),
-            # k3 estimator E[e^r - r - 1] >= 0, unbiased and low-variance for small KL
-            "mismatch_k3_sum": float((((w - 1.0) - delta) * mask).sum()),
-            # second moment of the token-level IS weight: predicts gradient variance
-            "mismatch_chi2_tok_sum": float((((w - 1.0) ** 2) * mask).sum()),
-            # same at sequence level, where TIS actually clips
-            "mismatch_chi2_seq_sum": float(((w_seq - 1.0) ** 2).sum()),
+            "mismatch_abs_sum": delta.abs().sum(),
+            "mismatch_k3_sum": (((w - 1.0) - delta) * mask).sum(),
+            "mismatch_chi2_tok_sum": (((w - 1.0) ** 2) * mask).sum(),
+            "mismatch_chi2_seq_sum": ((w_seq - 1.0) ** 2).sum(),
             "mismatch_seq_n": n_seq,
-            # tail mass: the population driving the divergence (expert flips)
-            "mismatch_tail_sum": float(((delta.abs() > 0.1).float() * mask).sum()),
+            "mismatch_tail_sum": ((delta.abs() > 0.1).float() * mask).sum(),
             "mismatch_tok": tok,
         }
 
@@ -1437,10 +1460,19 @@ class LumenActorWorker(BaseWorker):
         from lumenrl.engine.inference.bucketed_weight_transfer import BucketedWeightSender
 
         job_id = ray.get_runtime_context().get_job_id()
-        rollout_tp = max(1, int(get_nested_config(
-            self.config, "policy", "generation", "vllm_cfg",
-            "tensor_parallel_size", default=1,
-        ) or 1))
+        is_atom = str(get_nested_config(
+            self.config, "policy", "generation_backend", default="",
+        ) or "") == "atom"
+        if is_atom:
+            rollout_tp = max(1, int(get_nested_config(
+                self.config, "policy", "generation", "atom_cfg",
+                "tensor_parallel_size", default=1,
+            ) or 1))
+        else:
+            rollout_tp = max(1, int(get_nested_config(
+                self.config, "policy", "generation", "vllm_cfg",
+                "tensor_parallel_size", default=1,
+            ) or 1))
         replica_rank = self.rank // rollout_tp
         local_rank = self.rank % rollout_tp
         handle = (
@@ -1461,9 +1493,6 @@ class LumenActorWorker(BaseWorker):
             alloc0 = float(torch.cuda.memory_allocated())
             torch.cuda.reset_peak_memory_stats()
 
-        is_atom = str(get_nested_config(
-            self.config, "policy", "generation_backend", default="",
-        ) or "") == "atom"
         # Expert stacks load as one copy per stack instead of vLLM's per-expert
         # loader; only vLLM's receiver understands the stacked names.
         stack_experts = (
@@ -1523,6 +1552,24 @@ class LumenActorWorker(BaseWorker):
                     )
                 ),
             )
+
+        # ATOM's replica exposes a single rank-0 ZMQ endpoint and broadcasts
+        # each bucket to all TP GPUs inside the replica. Non-zero TP ranks on
+        # the actor side still participate in FSDP's collective full_tensor()
+        # all-gather, then drop the gathered tensor locally.
+        if is_atom and local_rank != 0:
+            t_send = time.perf_counter()
+            for _name, _full in stream:
+                del _full
+            total_s = time.perf_counter() - t_send
+            peak_alloc = float(torch.cuda.max_memory_allocated()) if torch.cuda.is_available() else 0.0
+            return {
+                "gather_s": gather_s,
+                "send_s": 0.0,
+                "total_s": total_s,
+                "peak_alloc_gb": peak_alloc / gb,
+                "peak_extra_gb": max(0.0, peak_alloc - alloc0) / gb,
+            }
 
         sender = BucketedWeightSender(
             zmq_handle=handle, bucket_size_mb=int(bucket_size_mb), use_shm=bool(use_shm),
