@@ -503,6 +503,14 @@ def set_reshard_after_forward(model: nn.Module, reshard: bool) -> None:
                 break
 
 
+def set_reshard_after_backward(model: nn.Module, reshard: bool) -> None:
+    """Toggle ``reshard_after_backward`` on all FSDP2 units in *model*."""
+    from torch.distributed._composable.fsdp import FSDPModule
+    for mod in model.modules():
+        if isinstance(mod, FSDPModule) and hasattr(mod, "set_reshard_after_backward"):
+            mod.set_reshard_after_backward(reshard)
+
+
 class FSDP2Backend:
     """Build a model and optionally wrap it with PyTorch FSDP2."""
 

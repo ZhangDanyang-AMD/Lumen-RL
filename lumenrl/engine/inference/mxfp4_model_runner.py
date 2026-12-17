@@ -24,8 +24,11 @@ import torch
 from atom.model_ops.linear import LinearBase
 from atom.rollout.model_runner_ext import RLHFModelRunner
 
+from lumenrl.engine.inference.suffix_drafter import install_suffix_drafter
 from lumenrl.quantization import mxfp4
 from lumenrl.quantization.mxfp4_config import ROLLOUT_ENV, MXFP4Config, layer_index
+
+install_suffix_drafter()
 
 logger = logging.getLogger("atom")
 

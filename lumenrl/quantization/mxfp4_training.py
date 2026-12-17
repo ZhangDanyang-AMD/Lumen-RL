@@ -143,8 +143,13 @@ def apply_mxfp4_training(model: nn.Module, cfg: MXFP4Config) -> nn.Module:
     # HF Qwen3RMSNorm & SiLU*up, eliminating ~4,700 unfused fp32 micro-kernels).
     import os
     norm_cnt = mlp_cnt = 0
+    rope_patched = False
     if os.environ.get("LUMENRL_FUSED_ACTOR_OPS", "1") != "0":
-        from lumenrl.quantization.mxfp4_kernels import FusedRMSNormFn, FusedSwiGLUFn
+        from lumenrl.quantization.mxfp4_kernels import (
+            FusedRMSNormFn,
+            FusedRoPEFn,
+            FusedSwiGLUFn,
+        )
 
         def _rmsnorm_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
             return FusedRMSNormFn.apply(hidden_states, self.weight, self.variance_epsilon)
@@ -165,9 +170,26 @@ def apply_mxfp4_training(model: nn.Module, cfg: MXFP4Config) -> nn.Module:
                     mod.forward = MethodType(_swiglu_mlp_forward, mod)
                     mlp_cnt += 1
 
+        if os.environ.get("LUMENRL_FUSED_ROPE", "1") != "0":
+            import sys
+            mod_pkg = sys.modules.get(type(model).__module__)
+            orig_rope = getattr(mod_pkg, "apply_rotary_pos_emb", None) if mod_pkg is not None else None
+            if orig_rope is not None and not getattr(orig_rope, "_lumenrl_fused_rope", False):
+                def _fused_apply_rope(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
+                    if unsqueeze_dim == 1 and q.dim() == 4 and k.dim() == 4 and cos.dim() == 3 and (q.shape[-1] % 2 == 0):
+                        d = q.shape[-1]
+                        half = d // 2
+                        if (half & (half - 1)) == 0 and half <= 256:
+                            return FusedRoPEFn.apply(q, k, cos, sin)
+                    return orig_rope(q, k, cos, sin, unsqueeze_dim=unsqueeze_dim)
+
+                _fused_apply_rope._lumenrl_fused_rope = True
+                setattr(mod_pkg, "apply_rotary_pos_emb", _fused_apply_rope)
+                rope_patched = True
+
     logger.info(
-        "MXFP4 actor: %d linears (%d merged QKV/GateUp, %d fused RMSNorms, %d fused SwiGLUs) in %d/%d layers (resq=%s, bf16 first=%d last=%d, bf16 modules=%s)",
-        n, fused_groups, norm_cnt, mlp_cnt, sum(cfg.is_quantized_layer(i, len(layers)) for i in range(len(layers))), len(layers),
+        "MXFP4 actor: %d linears (%d merged QKV/GateUp, %d fused RMSNorms, %d fused SwiGLUs, fused_rope=%s) in %d/%d layers (resq=%s, bf16 first=%d last=%d, bf16 modules=%s)",
+        n, fused_groups, norm_cnt, mlp_cnt, rope_patched, sum(cfg.is_quantized_layer(i, len(layers)) for i in range(len(layers))), len(layers),
         cfg.resq, cfg.num_first_layers_in_bf16, cfg.num_last_layers_in_bf16, list(cfg.bf16_modules),
     )
     return model

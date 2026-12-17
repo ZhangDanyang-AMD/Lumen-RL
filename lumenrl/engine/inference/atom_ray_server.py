@@ -84,6 +84,21 @@ class ATOMRayServer:
         kwargs.setdefault("model", self.model_name)
         kwargs.setdefault("master_addr", self._get_node_ip())
         kwargs.setdefault("port", self._get_free_port())
+        spec_cfg = kwargs.get("speculative_config")
+        env_eagle_dir = os.environ.get("LUMENRL_EAGLE3_DRAFT_MODEL", "").strip()
+        env_spec_k = int(os.environ.get("LUMENRL_SUFFIX_SPEC_K", "0") or 0)
+        if spec_cfg is None and env_eagle_dir:
+            eagle_k = int(os.environ.get("LUMENRL_EAGLE3_K", "3") or 3)
+            spec_cfg = {"method": "eagle3", "model": env_eagle_dir, "num_speculative_tokens": eagle_k}
+        elif spec_cfg is None and env_spec_k > 0:
+            spec_cfg = {"method": "suffix", "num_speculative_tokens": env_spec_k}
+        if isinstance(spec_cfg, dict):
+            from atom.config import SpeculativeConfig
+            from lumenrl.engine.inference.suffix_drafter import install_suffix_drafter
+            install_suffix_drafter()
+            spec_d = dict(spec_cfg)
+            spec_d.setdefault("model", self.model_name)
+            kwargs["speculative_config"] = SpeculativeConfig(**spec_d)
         self._pin_cudagraph_mode(kwargs)
         self.engine = AsyncLLMEngine(**kwargs)
         logger.info(
@@ -993,6 +1008,7 @@ class ATOMReplicaManager:
                 "RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES": "1",
                 "RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES": "1",
                 "NCCL_CUMEM_ENABLE": "0",
+                "CUDA_DEVICE_MAX_CONNECTIONS": "1",
                 "MASTER_PORT": str(nccl_port),
                 "LUMENRL_DISABLE_CUSTOM_AR": disable_custom_ar,
                 **({"ATOM_USE_CUSTOM_ALL_GATHER": "0"} if disable_custom_ar in ("1", "true", "True") else {}),
@@ -1008,6 +1024,11 @@ class ATOMReplicaManager:
                 env_vars["TORCHDYNAMO_DISABLE"] = "0"
             for key in (
                 "LUMENRL_ATOM_CHECK_ALIGNMENT",
+                "LUMENRL_EAGLE3_DRAFT_MODEL",
+                "LUMENRL_EAGLE3_K",
+                "LUMENRL_EAGLE3_LOSSLESS",
+                "LUMENRL_SUFFIX_SPEC_K",
+                "LUMENRL_SUFFIX_GATE_BS",
                 "ATOM_ISOLATE_TORCH_COMPILE_CACHE",
                 "ATOM_LOG_LEVEL",
                 "ATOM_USE_TORCH_RMSNORM",
@@ -1017,6 +1038,12 @@ class ATOMReplicaManager:
             ):
                 if key in os.environ:
                     env_vars[key] = os.environ[key]
+            if "ATOM_TORCH_COMPILE_CACHE_ROOT" in os.environ:
+                spec_tag = os.environ.get("LUMENRL_EAGLE3_K") or os.environ.get("LUMENRL_SUFFIX_SPEC_K") or "0"
+                env_vars["ATOM_TORCH_COMPILE_CACHE_ROOT"] = os.path.join(
+                    os.environ["ATOM_TORCH_COMPILE_CACHE_ROOT"],
+                    f"tp{atom_tp}_spec{spec_tag}",
+                )
 
             engine_kwargs = self._engine_kwargs_for_replica(r, job_id)
             if true_vocab_size is not None:
@@ -1099,7 +1126,9 @@ class ATOMReplicaManager:
         comp_cfg = dict(kwargs.get("compilation_config") or {})
         cache_root = os.getenv("ATOM_TORCH_COMPILE_CACHE_ROOT", "/tmp/atom_torch_compile_cache")
         safe_job_id = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(job_id))
-        comp_cfg["cache_dir"] = os.path.join(cache_root, safe_job_id, f"replica_{replica_rank}")
+        spec_tag = os.getenv("LUMENRL_EAGLE3_K") or os.getenv("LUMENRL_SUFFIX_SPEC_K") or "0"
+        tp_sz = getattr(self, "tensor_parallel_size", int(kwargs.get("tensor_parallel_size", 1) or 1))
+        comp_cfg["cache_dir"] = os.path.join(cache_root, safe_job_id, f"tp{tp_sz}_spec{spec_tag}", f"replica_{replica_rank}")
         kwargs["compilation_config"] = comp_cfg
         logger.info(
             "ATOMReplicaManager: replica %d torch compile cache_dir=%s",

@@ -4663,6 +4663,10 @@ class RLTrainer:
                 )
 
             # ---- train (worker-side PPO mini-batch loop; FSDP grad sync) ----
+            # Drop large Python string lists unused by ActorWorker.update_policy
+            # before Ray serialization/broadcast across all DP workers.
+            batch.meta.pop("responses", None)
+            batch.meta.pop("ground_truths", None)
             train_t0 = time.time()
             metrics = self._update_actor_with_ray(batch)
             train_time = time.time() - train_t0

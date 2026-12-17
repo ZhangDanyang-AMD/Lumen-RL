@@ -25,7 +25,7 @@ policy:
   train_global_batch_size: 512
   gen_batch_size: 96
   train_micro_batch_size: 1
-  max_token_len_per_gpu: 21504
+  max_token_len_per_gpu: 32768
   learning_rate: 1.0e-6
   lr_warmup_steps: 10
   weight_decay: 0.1
@@ -43,7 +43,7 @@ policy:
       tensor_parallel_size: 4
       kv_cache_dtype: bf16
       gpu_memory_utilization: 0.30
-      enable_prefix_caching: false
+      enable_prefix_caching: true
       online_quant_config: null
       engine_kwargs:
         enforce_eager: false

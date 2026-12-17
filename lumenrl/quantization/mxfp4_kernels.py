@@ -345,6 +345,74 @@ class FusedSwiGLUFn(torch.autograd.Function):
         return dg, du
 
 
+@triton.jit
+def _rope_half_kernel(
+    x_ptr, cos_ptr, sin_ptr, out_ptr,
+    stride_xb, stride_xh, stride_xs, stride_xd,
+    stride_cb, stride_cs, stride_cd,
+    stride_ob, stride_oh, stride_os, stride_od,
+    H: tl.constexpr, BLOCK_H: tl.constexpr, HALF_D: tl.constexpr, IS_BWD: tl.constexpr,
+):
+    pid_s = tl.program_id(0).to(tl.int64)
+    pid_b = tl.program_id(1).to(tl.int64)
+    offs_d = tl.arange(0, HALF_D)
+    c_base = cos_ptr + pid_b * stride_cb + pid_s * stride_cs
+    s_base = sin_ptr + pid_b * stride_cb + pid_s * stride_cs
+    c1 = tl.load(c_base + offs_d * stride_cd)
+    c2 = tl.load(c_base + (offs_d + HALF_D) * stride_cd)
+    s1 = tl.load(s_base + offs_d * stride_cd)
+    s2 = tl.load(s_base + (offs_d + HALF_D) * stride_cd)
+
+    offs_h = tl.arange(0, BLOCK_H)[:, None]
+    hm = offs_h < H
+    x_base = x_ptr + pid_b * stride_xb + offs_h * stride_xh + pid_s * stride_xs
+    o_base = out_ptr + pid_b * stride_ob + offs_h * stride_oh + pid_s * stride_os
+    x1 = tl.load(x_base + offs_d[None, :] * stride_xd, mask=hm, other=0.0)
+    x2 = tl.load(x_base + (offs_d[None, :] + HALF_D) * stride_xd, mask=hm, other=0.0)
+    if IS_BWD:
+        y1 = x1 * c1[None, :] + x2 * s2[None, :]
+        y2 = x2 * c2[None, :] - x1 * s1[None, :]
+    else:
+        y1 = x1 * c1[None, :] - x2 * s1[None, :]
+        y2 = x2 * c2[None, :] + x1 * s2[None, :]
+    tl.store(o_base + offs_d[None, :] * stride_od, y1, mask=hm)
+    tl.store(o_base + (offs_d[None, :] + HALF_D) * stride_od, y2, mask=hm)
+
+
+def _launch_rope_half(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, is_bwd: bool) -> torch.Tensor:
+    B, H, S, D = x.shape
+    out = torch.empty((B, H, S, D), dtype=x.dtype, device=x.device)
+    _rope_half_kernel[(S, B)](
+        x, cos, sin, out,
+        x.stride(0), x.stride(1), x.stride(2), x.stride(3),
+        cos.stride(0), cos.stride(1), cos.stride(2),
+        out.stride(0), out.stride(1), out.stride(2), out.stride(3),
+        H=H, BLOCK_H=triton.next_power_of_2(H), HALF_D=D // 2, IS_BWD=is_bwd,
+        num_warps=4,
+    )
+    return out
+
+
+class FusedRoPEFn(torch.autograd.Function):
+    """Fused Q/K Rotary Position Embedding (unsqueeze_dim=1, [B, H, S, D])."""
+
+    @staticmethod
+    def forward(ctx, q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
+        cos_c = cos.to(q.dtype).contiguous()
+        sin_c = sin.to(q.dtype).contiguous()
+        q_out = _launch_rope_half(q, cos_c, sin_c, is_bwd=False)
+        k_out = _launch_rope_half(k, cos_c, sin_c, is_bwd=False)
+        ctx.save_for_backward(cos_c, sin_c)
+        return q_out, k_out
+
+    @staticmethod
+    def backward(ctx, dq_out: torch.Tensor, dk_out: torch.Tensor):
+        cos_c, sin_c = ctx.saved_tensors
+        dq = _launch_rope_half(dq_out, cos_c, sin_c, is_bwd=True)
+        dk = _launch_rope_half(dk_out, cos_c, sin_c, is_bwd=True)
+        return dq, dk, None, None
+
+
 _resq_gemm_repr = make_kernel_repr(
     "_resq_gemm_kernel",
     ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M",

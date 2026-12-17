@@ -220,3 +220,75 @@ def test_fused_rmsnorm_and_swiglu_match_reference() -> None:
     sf = FusedSwiGLUFn.apply(g, u)
     sf.backward(ds)
     assert torch.equal(sf, sr) and _rrmse(g.grad, gr.grad) < 5e-3 and _rrmse(u.grad, ur.grad) < 5e-3
+
+
+@gpu
+def test_fused_rope_matches_hf_reference() -> None:
+    from lumenrl.quantization.mxfp4_kernels import FusedRoPEFn
+
+    torch.manual_seed(7)
+    B, Hq, Hk, S, D = 1, 32, 8, 257, 128
+    q = torch.randn(B, Hq, S, D, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn(B, Hk, S, D, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    cos = torch.randn(B, S, D, device="cuda", dtype=torch.bfloat16)
+    sin = torch.randn(B, S, D, device="cuda", dtype=torch.bfloat16)
+    dq_out = torch.randn_like(q)
+    dk_out = torch.randn_like(k)
+
+    def _rot_half(t: torch.Tensor) -> torch.Tensor:
+        t1, t2 = t[..., : D // 2], t[..., D // 2 :]
+        return torch.cat((-t2, t1), dim=-1)
+
+    qr, kr = q.detach().clone().requires_grad_(), k.detach().clone().requires_grad_()
+    cu, su = cos.unsqueeze(1), sin.unsqueeze(1)
+    q_ref = (qr * cu) + (_rot_half(qr) * su)
+    k_ref = (kr * cu) + (_rot_half(kr) * su)
+    torch.autograd.backward((q_ref, k_ref), (dq_out, dk_out))
+
+    q_f, k_f = FusedRoPEFn.apply(q, k, cos, sin)
+    torch.autograd.backward((q_f, k_f), (dq_out, dk_out))
+    assert torch.equal(q_f, q_ref) and torch.equal(k_f, k_ref)
+    assert torch.equal(q.grad, qr.grad) and torch.equal(k.grad, kr.grad)
+
+
+@gpu
+def test_suffix_propose_and_dirac_q_kernels() -> None:
+    from lumenrl.engine.inference.suffix_drafter import (
+        _suffix_propose_kernel,
+        _write_dirac_q_kernel,
+    )
+
+    bs, mtp_k, max_hist, q_stride = 2, 3, 256, 16
+    # Row 0: repeating pattern [10, 20, 30, 40, 50, 10, 20, 30, 40] + next=50 -> should propose [10, 20, 30]
+    p0 = [10, 20, 30, 40, 50, 10, 20, 30, 40]
+    p1 = [1, 2, 3, 4, 5, 6]
+    target_ids = torch.tensor(p0 + p1, dtype=torch.int32, device="cuda")
+    target_pos = torch.tensor(list(range(len(p0))) + list(range(len(p1))), dtype=torch.int64, device="cuda")
+    cu_seq = torch.tensor([0, len(p0), len(p0) + len(p1)], dtype=torch.int32, device="cuda")
+    last_idx = torch.tensor([len(p0) - 1, len(p0) + len(p1) - 1], dtype=torch.int64, device="cuda")
+    next_ids = torch.tensor([50, 7], dtype=torch.int32, device="cuda")
+    q_row_base = torch.tensor([0, mtp_k], dtype=torch.int32, device="cuda")
+
+    hist = torch.zeros((4, max_hist), dtype=torch.int32, device="cuda")
+    hist_lens = torch.zeros((4,), dtype=torch.int32, device="cuda")
+    out_draft = torch.empty((bs, mtp_k), dtype=torch.int32, device="cuda")
+    q_ids = torch.zeros((4 * mtp_k, q_stride), dtype=torch.int32, device="cuda")
+    q_probs = torch.zeros((4 * mtp_k, q_stride), dtype=torch.float32, device="cuda")
+    q_meta = torch.zeros((4 * mtp_k, 2), dtype=torch.int32, device="cuda")
+
+    _suffix_propose_kernel[(bs,)](
+        target_ids, target_pos, cu_seq, last_idx, next_ids, q_row_base,
+        hist, hist_lens, out_draft, q_ids, q_probs, q_meta,
+        int(target_ids.numel()),
+        NUM_SLOTS=4, MAX_HIST=max_hist, MTP_K=mtp_k, Q_STRIDE=q_stride, BLOCK_SCAN=64, DO_SCAN=True,
+        num_warps=4,
+    )
+    assert out_draft[0].tolist() == [10, 20, 30]
+    assert q_ids[0, 0].item() == 10 and q_probs[0, 0].item() == 1.0 and q_meta[0].tolist() == [1, 0]
+
+    custom_draft = torch.tensor([[111, 222, 333], [444, 555, 666]], dtype=torch.int32, device="cuda")
+    _write_dirac_q_kernel[(bs,)](
+        custom_draft, q_row_base, q_ids, q_probs, q_meta,
+        MTP_K=mtp_k, Q_STRIDE=q_stride, num_warps=1,
+    )
+    assert q_ids[0, 0].item() == 111 and q_ids[1, 0].item() == 222 and q_ids[2, 0].item() == 333

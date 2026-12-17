@@ -266,25 +266,54 @@ class FSDP2Engine(BaseEngine):
         output_lst: list[dict] = []
         ctx = torch.no_grad() if forward_only else nullcontext()
         from lumenrl.quantization.mxfp4 import mxfp4_step_weight_cache
-        from lumenrl.engine.training.fsdp_backend import set_reshard_after_forward
+        from lumenrl.engine.training.fsdp_backend import (
+            set_requires_gradient_sync,
+            set_reshard_after_backward,
+            set_reshard_after_forward,
+        )
         step_w_ctx = mxfp4_step_weight_cache() if not forward_only else nullcontext()
+        keep_env = os.environ.get("LUMENRL_FSDP_KEEP_UNSHARDED_ACROSS_MICROS", "auto").strip().lower()
+        defer_grad_env = os.environ.get("LUMENRL_FSDP_DEFER_GRAD_SYNC", "0").strip().lower()
+        auto_keep = False
+        if keep_env == "auto" and self.module is not None and torch.cuda.is_available():
+            total_vram = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+            if total_vram >= 160 * (1024 ** 3):
+                ws = dist.get_world_size() if dist.is_initialized() else 1
+                est_bytes = sum(
+                    (p.to_local().numel() * p.to_local().element_size() * ws)
+                    if hasattr(p, "to_local") else (p.numel() * p.element_size())
+                    for p in self.module.parameters()
+                )
+                auto_keep = est_bytes <= 24 * (1024 ** 3)
         keep_unsharded = (
             not forward_only
             and len(micro_batches) > 1
             and self.engine_config.reshard_after_forward
             and not self._is_offload_param
-            and os.environ.get("LUMENRL_FSDP_KEEP_UNSHARDED_ACROSS_MICROS", "0") == "1"
+            and (keep_env in ("1", "true", "yes") or auto_keep)
+        )
+        defer_grad_sync = (
+            not forward_only
+            and len(micro_batches) > 1
+            and defer_grad_env not in ("0", "false", "no")
         )
         if keep_unsharded and self.module is not None:
             set_reshard_after_forward(self.module, False)
+            set_reshard_after_backward(self.module, False)
+        if defer_grad_sync and self.module is not None:
+            set_requires_gradient_sync(self.module, False)
 
         try:
             with step_w_ctx:
                 for mb_idx, mb in enumerate(micro_batches):
-                    if keep_unsharded and mb_idx == len(micro_batches) - 1 and self.module is not None:
-                        # Restore resharding on the final micro-batch so parameters
-                        # return to their sharded steady state on exit.
-                        set_reshard_after_forward(self.module, True)
+                    if mb_idx == len(micro_batches) - 1 and self.module is not None:
+                        if keep_unsharded:
+                            # Restore resharding on the final micro-batch so parameters
+                            # return to their sharded steady state on exit.
+                            set_reshard_after_forward(self.module, True)
+                            set_reshard_after_backward(self.module, True)
+                        if defer_grad_sync:
+                            set_requires_gradient_sync(self.module, True)
 
                     if use_packing:
                         from lumenrl.engine.training.packing import (
@@ -323,8 +352,12 @@ class FSDP2Engine(BaseEngine):
                     if torch.cuda.is_available() and not _fast_update():
                         torch.cuda.empty_cache()
         finally:
-            if keep_unsharded and self.module is not None:
-                set_reshard_after_forward(self.module, True)
+            if self.module is not None:
+                if keep_unsharded:
+                    set_reshard_after_forward(self.module, True)
+                    set_reshard_after_backward(self.module, True)
+                if defer_grad_sync:
+                    set_requires_gradient_sync(self.module, True)
 
         res = self._postprocess_batch(output_lst)
         if torch.cuda.is_available() and _fast_update():
