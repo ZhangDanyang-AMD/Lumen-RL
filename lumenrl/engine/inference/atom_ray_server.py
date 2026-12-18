@@ -69,6 +69,7 @@ class ATOMRayServer:
         self._stream_idle_evt = threading.Event()
         self._stream_idle_evt.set()
         self._stream_stop = False
+        self._stream_paused = False
 
     async def launch(self) -> bool:
         from atom.rollout.async_engine import AsyncLLMEngine
@@ -277,6 +278,32 @@ class ATOMRayServer:
         if self.engine is None:
             raise RuntimeError("ATOMRayServer.launch() must be called before generate_batch().")
 
+        # When the streaming loop is active (e.g. partial rollout paused between
+        # steps during validation), route through the single-owner stream worker.
+        if self._stream_thread is not None and self._stream_thread.is_alive():
+            was_paused = self._stream_paused
+            if was_paused:
+                await self.resume_generation()
+            try:
+                prompt_ids_list = [list(p) for p in prompts]
+                grouped_prompts_s: list[list[int]] = []
+                grouped_counts_s: list[int] = []
+                for p_ids in prompt_ids_list:
+                    if grouped_prompts_s and p_ids == grouped_prompts_s[-1]:
+                        grouped_counts_s[-1] += 1
+                    else:
+                        grouped_prompts_s.append(p_ids)
+                        grouped_counts_s.append(1)
+                coros = [
+                    self.generate_group(f"batch-{uuid4().hex}", p_ids, cnt, sampling_params)
+                    for p_ids, cnt in zip(grouped_prompts_s, grouped_counts_s)
+                ]
+                group_outs = await asyncio.gather(*coros)
+                return [item for sub in group_outs for item in sub]
+            finally:
+                if was_paused:
+                    await self.pause_generation()
+
         prompt_ids_list = [list(p) for p in prompts]
         grouped_prompts: list[list[int]] = []
         grouped_counts: list[int] = []
@@ -332,6 +359,7 @@ class ATOMRayServer:
         groups: dict[str, dict[str, Any]] = {}
         seq_to_group: dict[int, str] = {}
         drain_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
+        paused = False
 
         def _notify_drains() -> None:
             while drain_waiters:
@@ -339,15 +367,84 @@ class ATOMRayServer:
                 if not ft.done():
                     lp.call_soon_threadsafe(ft.set_result, True)
 
+        def _deliver_seqs(seqs: list) -> None:
+            outs = self.engine.io_processor.postprocess(seqs)
+            for sid, out in outs.items():
+                gid = seq_to_group.pop(sid, None)
+                if gid is None:
+                    continue
+                g = groups.get(gid)
+                if g is None:
+                    continue
+                g["outs"][sid] = out
+                if len(g["outs"]) == len(g["seq_ids"]):
+                    groups.pop(gid, None)
+                    if not g["aborted"] and not g["fut"].done():
+                        p_ids = g["prompt"]
+                        res_list: list[dict[str, Any]] = []
+                        for s_id in g["seq_ids"]:
+                            o = g["outs"][s_id]
+                            t_ids = list(o.get("token_ids", [])) if isinstance(o, dict) else []
+                            lps = o.get("logprobs") if isinstance(o, dict) else None
+                            res_list.append({
+                                "text": o.get("text", "") if isinstance(o, dict) else "",
+                                "prompt_token_ids": p_ids,
+                                "token_ids": t_ids,
+                                "logprobs": [float(x) for x in lps] if lps is not None else None,
+                                "finish_reason": o.get("finish_reason", "") if isinstance(o, dict) else "",
+                            })
+                        g["loop"].call_soon_threadsafe(g["fut"].set_result, res_list)
+
         def _handle_cmd(cmd_tuple: tuple) -> None:
+            nonlocal paused
             kind = cmd_tuple[0]
             if kind == "stop":
                 self._stream_stop = True
                 return
+            if kind == "pause":
+                _, lp, ft = cmd_tuple
+                try:
+                    if self.engine is not None and not paused:
+                        self.engine.pause_generation(mode="keep")
+                        paused = True
+                        self._stream_paused = True
+                        while not self.engine.core_mgr.outputs_queue.empty():
+                            try:
+                                s_batch = self.engine.core_mgr.outputs_queue.get_nowait()
+                            except queue.Empty:
+                                break
+                            if isinstance(s_batch, BaseException):
+                                raise s_batch
+                            if s_batch:
+                                _deliver_seqs(s_batch)
+                        self._log_kv_pressure()
+                    self._stream_idle_evt.set()
+                    n_pend = len(self.engine.io_processor.requests) if self.engine is not None else 0
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_result, int(n_pend))
+                except Exception as exc:  # noqa: BLE001
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_exception, exc)
+                return
+            if kind == "resume":
+                _, lp, ft = cmd_tuple
+                try:
+                    if self.engine is not None and paused:
+                        self.engine.resume_generation()
+                        paused = False
+                        self._stream_paused = False
+                    if groups or (self.engine is not None and self.engine.io_processor.has_pending_requests()):
+                        self._stream_idle_evt.clear()
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_result, True)
+                except Exception as exc:  # noqa: BLE001
+                    if not ft.done():
+                        lp.call_soon_threadsafe(ft.set_exception, exc)
+                return
             if kind == "add":
                 _, gid, p_ids, sp, lp, ft = cmd_tuple
                 try:
-                    if not self.engine.io_processor.has_pending_requests():
+                    if not self.engine.io_processor.has_pending_requests() and not paused:
                         self.engine.core_mgr.reset_dp_router()
                     fanout = self.engine.io_processor.preprocess_fanout(
                         p_ids, sp, parent_request_id=gid,
@@ -371,6 +468,14 @@ class ATOMRayServer:
                 return
             if kind == "abort_and_drain":
                 _, gids_to_abort, lp, ft = cmd_tuple
+                if self.engine is not None and paused:
+                    try:
+                        self.engine.resume_generation()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    paused = False
+                    self._stream_paused = False
+                    self._stream_idle_evt.clear()
                 for gid in gids_to_abort:
                     g = groups.get(gid)
                     if g is None or g["aborted"]:
@@ -389,7 +494,7 @@ class ATOMRayServer:
         def _flush_pending_adds(add_cmds: list[tuple]) -> None:
             if not add_cmds:
                 return
-            if not self.engine.io_processor.has_pending_requests():
+            if not self.engine.io_processor.has_pending_requests() and not paused:
                 self.engine.core_mgr.reset_dp_router()
             all_fanout = []
             for _, gid, p_ids, sp, lp, ft in add_cmds:
@@ -423,19 +528,20 @@ class ATOMRayServer:
                 and self.engine.io_processor.has_pending_requests()
             )
             pending_adds: list[tuple] = []
-            if not has_pending and not groups and self._stream_cmd_q.empty():
+            if paused or (not has_pending and not groups and self._stream_cmd_q.empty()):
                 idle_aborted_since = None
-                _notify_drains()
+                if not paused:
+                    _notify_drains()
                 self._stream_idle_evt.set()
                 cmd = self._stream_cmd_q.get()
-                self._stream_idle_evt.clear()
                 if cmd[0] == "add":
+                    if not paused:
+                        self._stream_idle_evt.clear()
                     pending_adds.append(cmd)
-                    # Brief 2ms coalesce window so a burst of initial Ray RPCs
-                    # enters the engine as ONE unified prefill batch instead of
-                    # staggered prefills that interrupt full-graph decode.
                     time.sleep(0.002)
                 else:
+                    if cmd[0] != "pause":
+                        self._stream_idle_evt.clear()
                     _handle_cmd(cmd)
                 if self._stream_stop:
                     break
@@ -445,8 +551,9 @@ class ATOMRayServer:
                     cmd = self._stream_cmd_q.get_nowait()
                 except queue.Empty:
                     break
-                self._stream_idle_evt.clear()
                 if cmd[0] == "add":
+                    if not paused:
+                        self._stream_idle_evt.clear()
                     pending_adds.append(cmd)
                 else:
                     _flush_pending_adds(pending_adds)
@@ -457,36 +564,19 @@ class ATOMRayServer:
                 pending_adds.clear()
             if self._stream_stop:
                 break
+            if paused:
+                continue
 
             if self.engine is not None and self.engine.io_processor.has_pending_requests():
-                seqs = self.engine.step()
+                try:
+                    seqs = self.engine.core_mgr.outputs_queue.get(timeout=0.015)
+                    if isinstance(seqs, BaseException):
+                        raise seqs
+                except queue.Empty:
+                    seqs = None
                 if seqs:
                     idle_aborted_since = None
-                    outs = self.engine.io_processor.postprocess(seqs)
-                    for sid, out in outs.items():
-                        gid = seq_to_group.pop(sid, None)
-                        if gid is None:
-                            continue
-                        g = groups.get(gid)
-                        if g is None:
-                            continue
-                        g["outs"][sid] = out
-                        if len(g["outs"]) == len(g["seq_ids"]):
-                            groups.pop(gid, None)
-                            if not g["aborted"] and not g["fut"].done():
-                                p_ids = g["prompt"]
-                                res_list: list[dict[str, Any]] = []
-                                for s_id in g["seq_ids"]:
-                                    o = g["outs"][s_id]
-                                    t_ids = list(o.get("token_ids", [])) if isinstance(o, dict) else []
-                                    lps = o.get("logprobs") if isinstance(o, dict) else None
-                                    res_list.append({
-                                        "text": o.get("text", "") if isinstance(o, dict) else "",
-                                        "prompt_token_ids": p_ids,
-                                        "token_ids": t_ids,
-                                        "logprobs": [float(x) for x in lps] if lps is not None else None,
-                                    })
-                                g["loop"].call_soon_threadsafe(g["fut"].set_result, res_list)
+                    _deliver_seqs(seqs)
                 elif groups and all(g["aborted"] for g in groups.values()):
                     # Safety valve: if every remaining group was aborted and an
                     # unscheduled seq was dropped before reaching the core, clear
@@ -547,6 +637,37 @@ class ATOMRayServer:
         fut = loop.create_future()
         self._stream_cmd_q.put(("abort_and_drain", list(group_ids), loop, fut))
         return await fut
+
+    async def pause_generation(self) -> int:
+        """Pause in-flight decoding across weight sync; returns live pending seq count."""
+        if self.engine is None or self._stream_thread is None or not self._stream_thread.is_alive():
+            return 0
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._stream_cmd_q.put(("pause", loop, fut))
+        return int(await fut)
+
+    async def resume_generation(self) -> bool:
+        """Resume paused in-flight decoding after weight sync (KV recomputes on new weights)."""
+        if self.engine is None or self._stream_thread is None or not self._stream_thread.is_alive():
+            return True
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._stream_cmd_q.put(("resume", loop, fut))
+        return await fut
+
+    async def get_live_load(self) -> tuple[int, float]:
+        """Return ``(pending_sequences, kv_cache_usage_ratio)`` without blocking the stream pump."""
+        if self.engine is None:
+            return (0, 0.0)
+        n_seq = len(self.engine.io_processor.requests)
+        kv_ratio = 0.0
+        try:
+            st = self.engine.get_metrics_statistics() or {}
+            kv_ratio = float(st.get("kv_cache_usage_ratio") or 0.0)
+        except Exception:  # noqa: BLE001
+            pass
+        return (int(n_seq), kv_ratio)
 
     def _log_kv_pressure(self) -> None:
         """Report how hard this batch leaned on the KV pool.
@@ -1148,6 +1269,18 @@ class ATOMReplicaManager:
     def drain_all(self) -> None:
         import ray
         ray.get([s.wait_for_requests_to_drain.remote() for s in self.servers])
+
+    def pause_all(self) -> list[int]:
+        import ray
+        return [int(x) for x in ray.get([s.pause_generation.remote() for s in self.servers])]
+
+    def resume_all(self) -> None:
+        import ray
+        ray.get([s.resume_generation.remote() for s in self.servers])
+
+    def live_loads(self) -> list[tuple[int, float]]:
+        import ray
+        return list(ray.get([s.get_live_load.remote() for s in self.servers]))
 
     def reload_weights_from_path(self, weight_dir: str) -> None:
         import ray

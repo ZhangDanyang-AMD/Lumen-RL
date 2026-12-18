@@ -43,7 +43,7 @@ if [ -n "$_ALLOC_CONF" ]; then
 else
   unset PYTORCH_CUDA_ALLOC_CONF
 fi
-export HIP_FORCE_DEV_KERNARG=1 HSA_NO_SCRATCH_RECLAIM=1 CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-1}"
+export HIP_FORCE_DEV_KERNARG=1 HSA_NO_SCRATCH_RECLAIM=1 CUDA_DEVICE_MAX_CONNECTIONS=1
 # Same opt-out shape as PYTORCH_CUDA_ALLOC_CONF above, and for a sharper reason.
 # On ROCm 7.14 / RCCL 2.28.9 / torch 2.12 (rocm/primus:v26.4) this knob breaks
 # intra-node reduce-scatter, which is how Megatron's distributed optimizer
@@ -87,10 +87,12 @@ if [ "$MODE" = "atomfp8" ] || [ "$MODE" = "atom_fp8" ] || \
   elif [ "$MODE" = "atommxfp4" ] || [ "$MODE" = "atom_mxfp4" ]; then
     # MXFP4 numerics live in LumenRL (quantization.rollout/training); no Lumen
     # patches, and the config carries its own CUDA-graph/no-sleep settings.
-    # Allow multiple hardware queues so FSDP2 NCCL collectives overlap GEMMs.
+    # Default to /dev/shm weight sync on colocated ROCm to avoid cross-process
+    # hipIpcOpenMemHandle hangs and save 2 GiB/GPU IPC staging buffers.
     ATOM_BF16=1
     ATOM_MXFP4=1
-    export CUDA_DEVICE_MAX_CONNECTIONS="${LUMENRL_FSDP_MAX_CONNECTIONS:-8}"
+    export LUMENRL_GRAD_CKPT_STRIDE="${LUMENRL_GRAD_CKPT_STRIDE:-1}"
+    export LUMENRL_ATOM_SHM_WEIGHT_SYNC="${LUMENRL_ATOM_SHM_WEIGHT_SYNC:-1}"
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_mxfp4_longrun.yaml
   elif [ "${ATOM_DEBUG:-0}" = "1" ]; then
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_fp8_debug.yaml

@@ -763,6 +763,11 @@ class LumenActorWorker(BaseWorker):
         fused_onpolicy = bool(meta.get("fuse_onpolicy_old_lp", False))
         if old_logp is None and fused_onpolicy:
             old_logp = token_log_probs.detach()
+            onp_mask = data.get("onpolicy_mask")
+            if onp_mask is not None and data.get("rollout_log_probs") is not None:
+                rlp_beh = data["rollout_log_probs"].to(dev)[..., :L].to(old_logp.dtype)
+                onp_b = onp_mask.to(dev).bool().view(-1, 1)
+                old_logp = torch.where(onp_b, old_logp, rlp_beh)
         adv = data.get("advantages")
         if old_logp is None or adv is None:
             shift_labels = data["input_ids"][:, 1:].contiguous().to(dev)

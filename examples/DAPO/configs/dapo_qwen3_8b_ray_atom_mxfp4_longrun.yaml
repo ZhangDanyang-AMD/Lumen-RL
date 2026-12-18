@@ -42,29 +42,32 @@ policy:
       transport: ray_http
       tensor_parallel_size: 4
       kv_cache_dtype: bf16
-      gpu_memory_utilization: 0.30
+      gpu_memory_utilization: 0.36
       enable_prefix_caching: true
+      partial_rollout: true
+      partial_max_lag_steps: 6
       online_quant_config: null
       engine_kwargs:
         enforce_eager: false
         compilation_config:
           level: 3
-          cudagraph_capture_sizes: [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024]
+          cudagraph_capture_sizes: [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 640, 768, 1024]
     vllm_cfg:
       transport: ray_http
       ray_http_start_server: false
-      gpu_memory_utilization: 0.30
+      gpu_memory_utilization: 0.36
       max_model_len: 21504
       dtype: bfloat16
       enforce_eager: false
       enable_chunked_prefill: true
       max_num_batched_tokens: 65536
-      max_num_seqs: 512
+      max_num_seqs: 640
       quantization: ""
       calculate_log_probs: true
       enable_sleep_mode: false
       sleep_level: 2
       update_weights_bucket_megabytes: 2048
+      use_shm: true
       temperature: 1.0
       top_p: 1.0
       top_k: -1

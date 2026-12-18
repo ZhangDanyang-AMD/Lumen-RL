@@ -255,7 +255,7 @@ class FSDP2Engine(BaseEngine):
         loss_function: Callable,
         forward_only: bool = False,
     ) -> dict[str, Any]:
-        micro_batches = self._prepare_micro_batches(data)
+        micro_batches = self._prepare_micro_batches(data, forward_only=forward_only)
 
         # verl-aligned packed (remove-padding + varlen) forward. Removes all pad
         # tokens so the distribution is not flattened by attending to left-pad
@@ -276,8 +276,9 @@ class FSDP2Engine(BaseEngine):
         defer_grad_env = os.environ.get("LUMENRL_FSDP_DEFER_GRAD_SYNC", "0").strip().lower()
         auto_keep = False
         if keep_env == "auto" and self.module is not None and torch.cuda.is_available():
+            ckpt_stride = int(os.environ.get("LUMENRL_GRAD_CKPT_STRIDE", "1") or 1)
             total_vram = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
-            if total_vram >= 160 * (1024 ** 3):
+            if total_vram >= 160 * (1024 ** 3) and ckpt_stride <= 1:
                 ws = dist.get_world_size() if dist.is_initialized() else 1
                 est_bytes = sum(
                     (p.to_local().numel() * p.to_local().element_size() * ws)
@@ -417,7 +418,7 @@ class FSDP2Engine(BaseEngine):
             metrics = {}
 
         meta = {
-            "model_output": model_output,
+            "model_output": model_output if forward_only else {},
             "loss": loss.detach() if _fast_update() else loss.detach().item(),
             "metrics": metrics,
         }
@@ -515,14 +516,14 @@ class FSDP2Engine(BaseEngine):
             rows, packed.seq_lens, n_layers, top_k, self._device_or_cuda(),
         )
 
-    def _prepare_micro_batches(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+    def _prepare_micro_batches(
+        self, data: dict[str, Any], forward_only: bool = False,
+    ) -> list[dict[str, Any]]:
         """Split *data* into micro-batches by token budget, else by row count.
 
-        ``max_token_len_per_gpu`` packs as many sequences as fit the budget,
-        matching verl's ``use_dynamic_bsz`` + ``ppo_max_token_len_per_gpu``. Row
-        splitting (``micro_batch_size``) is the fallback; one row per micro-batch
-        leaves the GPU far below saturation and multiplies the FSDP2 all-gather
-        cycles by the row count.
+        When ``not forward_only``, uses First-Fit-Decreasing (FFD) bin-packing to
+        minimize the number of FSDP2 collective passes and trims shared leading
+        left-pad columns per micro-batch to shrink H2D copies & PPO elementwise ops.
         """
         max_token_len = data.get("max_token_len_per_gpu")
         micro_batch_size = data.get("micro_batch_size")
@@ -531,53 +532,106 @@ class FSDP2Engine(BaseEngine):
             return [data]
 
         total_rows = int(input_ids.shape[0])
+        s_full = int(input_ids.shape[1]) if input_ids.dim() >= 2 else 0
+        can_trim_pad = (
+            not forward_only
+            and bool(data.get("use_packed_forward"))
+            and data.get("attention_mask") is not None
+            and data.get("position_ids") is None
+            and s_full > 16
+            and os.environ.get("LUMENRL_TRIM_MICRO_PAD", "1") != "0"
+        )
+
+        def build_bin(indices: list[int], seq_lens_all: list[int] | None) -> dict[str, Any]:
+            idx_cpu = torch.tensor(indices, dtype=torch.long)
+            lead_pad = 0
+            if can_trim_pad and seq_lens_all is not None and indices:
+                max_sl = max(4, max(int(seq_lens_all[i]) for i in indices))
+                cand_pad = max(0, s_full - max_sl)
+                if cand_pad > 0:
+                    am_t = data["attention_mask"]
+                    am_sub = am_t.index_select(0, idx_cpu.to(am_t.device))
+                    if int(am_sub[:, :cand_pad].sum().item()) == 0:
+                        lead_pad = cand_pad
+
+            out: dict[str, Any] = {}
+            for k, v in data.items():
+                if isinstance(v, torch.Tensor) and v.shape[0] == total_rows:
+                    sub = v.index_select(0, idx_cpu.to(v.device))
+                    if lead_pad > 0 and sub.dim() == 2 and sub.shape[1] in (s_full, s_full - 1):
+                        sub = sub[:, lead_pad:]
+                    out[k] = sub
+                elif isinstance(v, list) and len(v) == total_rows:
+                    out[k] = [v[i] for i in indices]
+                else:
+                    out[k] = v
+            return out
 
         def slice_rows(start: int, end: int) -> dict[str, Any]:
             out: dict[str, Any] = {}
             for k, v in data.items():
-                if isinstance(v, torch.Tensor):
+                if isinstance(v, torch.Tensor) and v.shape[0] == total_rows:
                     out[k] = v[start:end]
                 elif isinstance(v, list) and len(v) == total_rows:
-                    # per-row payloads (e.g. R3 rollout routing) must follow rows
                     out[k] = v[start:end]
                 else:
                     out[k] = v
             return out
 
-        bounds: list[tuple[int, int]] = []
-        total = input_ids.shape[0]
+        total = total_rows
+        seq_lens: list[int] | None = None
         if max_token_len is not None and max_token_len > 0:
             am = data.get("attention_mask")
             seq_lens = (
                 am.sum(dim=1).long().tolist()
                 if am is not None
-                else [int(input_ids.shape[1])] * total
+                else [s_full] * total
             )
-            start = 0
-            while start < total:
-                tok, end = 0, start
-                while end < total:
-                    sl = int(seq_lens[end])
-                    if tok + sl > max_token_len and end > start:
-                        break
-                    tok += sl
-                    end += 1
-                bounds.append((start, end))
-                start = end
+            use_ffd = not forward_only and os.environ.get("LUMENRL_FFD_PACKING", "1") != "0"
+            if use_ffd:
+                order = sorted(range(total), key=lambda i: -int(seq_lens[i]))
+                bins: list[list[int]] = []
+                bin_toks: list[int] = []
+                for idx in order:
+                    sl = int(seq_lens[idx])
+                    placed = False
+                    for b_i in range(len(bins)):
+                        if bin_toks[b_i] + sl <= max_token_len:
+                            bins[b_i].append(idx)
+                            bin_toks[b_i] += sl
+                            placed = True
+                            break
+                    if not placed:
+                        bins.append([idx])
+                        bin_toks.append(sl)
+                batches = [build_bin(b, seq_lens) for b in bins]
+            else:
+                bounds: list[tuple[int, int]] = []
+                start = 0
+                while start < total:
+                    tok, end = 0, start
+                    while end < total:
+                        sl = int(seq_lens[end])
+                        if tok + sl > max_token_len and end > start:
+                            break
+                        tok += sl
+                        end += 1
+                    bounds.append((start, end))
+                    start = end
+                batches = [slice_rows(s, e) for s, e in bounds]
         elif micro_batch_size is not None and micro_batch_size > 0:
             bounds = [
                 (s, min(s + micro_batch_size, total))
                 for s in range(0, total, micro_batch_size)
             ]
+            batches = [slice_rows(s, e) for s, e in bounds]
         else:
             return [data]
 
-        batches = [slice_rows(s, e) for s, e in bounds]
-
         # FSDP2 all-gathers are collective, so every rank must run the same
         # number of forward/backward passes. Token-budget splitting can yield
-        # different counts per rank; pad with a zero-response-mask copy of the
-        # last micro-batch, which contributes no loss and no gradient.
+        # different counts per rank; pad with a minimal zero-response-mask dummy
+        # micro-batch, which contributes no loss and no gradient.
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             world = torch.distributed.get_world_size()
             if world > 1:
@@ -585,10 +639,24 @@ class FSDP2Engine(BaseEngine):
                 torch.distributed.all_reduce(count, op=torch.distributed.ReduceOp.MAX)
                 target = int(count.item())
                 while len(batches) < target:
-                    dummy = {
-                        k: (v.clone() if isinstance(v, torch.Tensor) else v)
-                        for k, v in batches[-1].items()
-                    }
+                    ref = batches[-1]
+                    ref_s = int(ref["input_ids"].shape[1]) if ref["input_ids"].dim() >= 2 else 0
+                    dummy: dict[str, Any] = {}
+                    for k, v in ref.items():
+                        if isinstance(v, torch.Tensor) and v.shape[0] >= 1:
+                            sub = v[:1].clone()
+                            if not forward_only and ref_s > 8 and sub.dim() == 2:
+                                if sub.shape[1] == ref_s:
+                                    sub = sub[:, -8:]
+                                elif sub.shape[1] == ref_s - 1:
+                                    sub = sub[:, -7:]
+                            dummy[k] = sub
+                        elif isinstance(v, list) and len(v) == int(ref["input_ids"].shape[0]):
+                            dummy[k] = v[:1]
+                        else:
+                            dummy[k] = v
+                    if isinstance(dummy.get("attention_mask"), torch.Tensor) and not forward_only:
+                        dummy["attention_mask"].fill_(1)
                     if isinstance(dummy.get("response_mask"), torch.Tensor):
                         dummy["response_mask"] = torch.zeros_like(dummy["response_mask"])
                     batches.append(dummy)

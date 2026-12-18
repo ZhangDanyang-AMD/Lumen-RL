@@ -219,9 +219,19 @@ class BucketedWeightSender:
         }
         self._slot = 0
 
-        def _flush(meta: dict, is_last: bool) -> None:
+        pinned_stage: Optional[torch.Tensor] = None
+        if self.use_shm and torch.cuda.is_available():
+            try:
+                pinned_stage = torch.empty(self.bucket_size, dtype=torch.uint8, pin_memory=True)
+            except Exception:
+                pinned_stage = None
+
+        def _flush(meta: dict, is_last: bool, cur_offset: int = 0) -> None:
             t0 = time.perf_counter()
             _sync()
+            if pinned_stage is not None and cur_offset > 0:
+                slot_base = self._slot * self.bucket_size
+                self.buffer[slot_base : slot_base + cur_offset].copy_(pinned_stage[:cur_offset])
             t1 = time.perf_counter()
             ack_early = self.double_buffer and not is_last
             self.socket.send_pyobj(self._control(meta, is_last, ack_early))
@@ -246,7 +256,7 @@ class BucketedWeightSender:
                 st["tensors"] += 1
                 st["bytes"] += weight.nbytes
                 if offset + weight.nbytes > self.bucket_size and len(bucket_meta) > 0:
-                    _flush(bucket_meta, False)
+                    _flush(bucket_meta, False, offset)
                     bucket_meta = {}
                     offset = 0
 
@@ -270,13 +280,19 @@ class BucketedWeightSender:
                     "offset": start,
                     "handle": None,
                 }
-                self.buffer[start : start + weight.nbytes].copy_(
-                    weight.view(-1).view(torch.uint8), non_blocking=True
-                )
+                if pinned_stage is not None:
+                    pinned_stage[offset : offset + weight.nbytes].copy_(
+                        weight.view(-1).view(torch.uint8), non_blocking=True
+                    )
+                else:
+                    self.buffer[start : start + weight.nbytes].copy_(
+                        weight.view(-1).view(torch.uint8), non_blocking=True
+                    )
                 offset += weight.nbytes
 
-            _flush(bucket_meta, True)
+            _flush(bucket_meta, True, offset)
         finally:
+            del pinned_stage
             t0 = time.perf_counter()
             self._cleanup()
             st["cleanup_s"] = time.perf_counter() - t0

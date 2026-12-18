@@ -865,7 +865,13 @@ class RLTrainer:
 
         vcfg = self.config.policy.generation.vllm_cfg
         bmb = int(vcfg.update_weights_bucket_megabytes)
-        use_shm = bool(vcfg.use_shm)
+        p_state = getattr(self, "_partial_state", None) or {}
+        shm_env = os.environ.get("LUMENRL_ATOM_SHM_WEIGHT_SYNC", "").strip().lower()
+        use_shm = (
+            bool(vcfg.use_shm)
+            or bool(p_state.get("paused", False))
+            or shm_env in ("1", "true", "yes")
+        )
         sleeping = bool(getattr(self._ray_vllm_engine, "enable_sleep", False))
 
         rollout_engine = self._ray_vllm_engine
@@ -2439,6 +2445,19 @@ class RLTrainer:
             and not want_r3
             and os.environ.get("LUMENRL_ATOM_STREAMING_ROLLOUT", "1") != "0"
         ):
+            acfg = getattr(self.config.policy.generation, "atom_cfg", None)
+            partial_env = os.environ.get("LUMENRL_PARTIAL_ROLLOUT", "").strip().lower()
+            if partial_env in ("1", "true", "yes"):
+                use_partial = True
+            elif partial_env in ("0", "false", "no"):
+                use_partial = False
+            else:
+                use_partial = bool(getattr(acfg, "partial_rollout", False))
+            if use_partial:
+                return self._collect_rollout_partial_atom(
+                    step, g, train_prompts, gen_prompts, max_rounds, want_lp,
+                )
+            self._last_onpolicy_mask = None
             return self._collect_rollout_streaming_atom(
                 step, g, train_prompts, gen_prompts, max_rounds, want_lp,
             )
@@ -2758,6 +2777,354 @@ class RLTrainer:
         rewards = torch.cat(chosen_rewards_list, dim=0).to(self._device)
         if rollout_lp is not None:
             rollout_lp = rollout_lp.to(self._device)
+
+        return sequences, seq_mask, prompt_lengths, rewards, responses, gts_exp, rollout_lp, {}
+
+    def _cleanup_partial_rollout(self) -> None:
+        state = getattr(self, "_partial_state", None)
+        if not state or self._ray_rollout_mgr is None:
+            return
+        import ray
+
+        servers = list(self._ray_rollout_mgr.servers)
+        abort_refs = []
+        for s_idx, gids in enumerate(state.get("server_gids", [])):
+            if gids and s_idx < len(servers):
+                abort_refs.append(servers[s_idx].abort_groups.remote(list(gids)))
+                gids.clear()
+        if abort_refs:
+            try:
+                ray.get(abort_refs)
+            except Exception:
+                pass
+        state["in_flight"].clear()
+        state["paused"] = False
+
+    def _collect_rollout_partial_atom(
+        self,
+        step: int,
+        num_generations: int,
+        train_prompts: int,
+        gen_prompts: int,
+        max_rounds: int,
+        want_lp: bool,
+    ) -> tuple[
+        torch.Tensor, torch.Tensor, list[int], torch.Tensor,
+        list[str], list[str], torch.Tensor | None, dict[str, list[Any]],
+    ]:
+        """Cross-step continuous partial rollout via ATOM pause_generation/resume_generation.
+
+        Keeps all GPUs saturated at full batch (eliminating the synchronous 20,480-token
+        serial tail bubble) while preserving exact unbiased prompt completion:
+          * Every group runs to natural EOS or ``max_response_length`` (20,480) — zero
+            truncation and zero aborted/discarded trajectories.
+          * At the instant ``train_prompts`` valid groups are ready (and no in-flight
+            group has reached ``max_lag_steps``), ATOM pauses in-flight sequences in
+            place; weight sync preempts & recomputes their KV on the updated weights
+            while keeping all previously sampled tokens and behavior log-probs intact.
+          * Completed groups are popped in strict FIFO ``global_pidx`` ascending order
+            so carried-over long/cap-hit groups always enter training first upon
+            completion, preserving exact stationary length, validity, and cap-hit rates.
+        """
+        import ray
+        from lumenrl.algorithms.dapo_sampling import filter_groups_keep_mask
+        from lumenrl.rewards.math_reward import compute_math_reward
+
+        g = int(num_generations)
+        vcfg = self.config.policy.generation.vllm_cfg
+        acfg = getattr(self.config.policy.generation, "atom_cfg", None)
+        sp = self._ray_sampling_params(want_lp)
+        if getattr(self._ray_vllm_engine, "_sleeping", False):
+            logger.info("Ray rollout engine sleeping before generation; refreshing weights before wake.")
+            self._sync_weights_ipc()
+
+        servers = list(self._ray_rollout_mgr.servers)
+        num_servers = len(servers)
+        max_seqs = int(getattr(vcfg, "max_num_seqs", 64) or 64)
+        # Closed-loop sequence & KV-pressure admission: poll actual live sequence
+        # count and KV ratio on each replica so GPUs stay pinned at ~368 active
+        # sequences/replica while KV usage stays below kv_ceiling (0 preemptions).
+        default_seq_budget = min(max_seqs, 368)
+        seq_budget = int(os.environ.get("LUMENRL_PARTIAL_SEQ_BUDGET", str(default_seq_budget)) or default_seq_budget)
+        refill_threshold = max(g, seq_budget - 4 * g)
+        kv_ceiling = float(os.environ.get("LUMENRL_PARTIAL_KV_CEIL", "0.68") or 0.68)
+        cfg_lag = int(getattr(acfg, "partial_max_lag_steps", 6) or 6)
+        max_lag_steps = max(1, int(os.environ.get("LUMENRL_PARTIAL_MAX_LAG", str(cfg_lag)) or cfg_lag))
+
+        max_prompt_len = min(int(self.config.policy.max_total_sequence_length) // 2, 1024)
+        pad_id = self._tokenizer.pad_token_id or 0
+        max_resp_len = int(getattr(self.config.policy, "max_response_length", 0) or 0)
+
+        state = getattr(self, "_partial_state", None)
+        if state is None:
+            state = {
+                "in_flight": {},  # ref -> (s_idx, global_pidx, gid, birth_step, prompt_ids, gt)
+                "ready": {},      # global_pidx -> completed group dict
+                "server_load": [0] * num_servers,
+                "server_gids": [set() for _ in range(num_servers)],
+                "paused_seqs": [0] * num_servers,
+                "prompt_buf": [], # deque-like list of (global_pidx, prompt_ids, gt)
+                "next_pidx": 0,
+                "paused": False,
+                "seen_done": 0,
+                "seen_valid": 0,
+            }
+            self._partial_state = state
+
+        in_flight: dict[Any, tuple[int, int, str, int, list[int], str]] = state["in_flight"]
+        ready: dict[int, dict[str, Any]] = state["ready"]
+        server_load: list[int] = state["server_load"]
+        server_gids: list[set[str]] = state["server_gids"]
+        prompt_buf: list[tuple[int, list[int], str]] = state["prompt_buf"]
+        live_seqs: list[int] = list(state["paused_seqs"])
+        kv_ratios: list[float] = [0.0] * num_servers
+        last_dispatch_ts = 0.0
+        last_poll_ts = 0.0
+
+        if state["paused"]:
+            self._ray_rollout_mgr.resume_all()
+            state["paused"] = False
+
+        def _refresh_live_loads(force_poll: bool = False) -> None:
+            nonlocal last_poll_ts
+            now_m = time.monotonic()
+            if not force_poll and (now_m - last_dispatch_ts < 0.8 or now_m - last_poll_ts < 1.2):
+                return
+            try:
+                pairs = self._ray_rollout_mgr.live_loads()
+                for s_i, (ns, kr) in enumerate(pairs):
+                    live_seqs[s_i] = int(ns)
+                    kv_ratios[s_i] = float(kr)
+                last_poll_ts = now_m
+            except Exception:
+                pass
+
+        def _pop_prompt() -> tuple[int, list[int], str] | None:
+            if not prompt_buf:
+                chunk_n = max(gen_prompts, num_servers * (seq_budget // max(1, g)))
+                ps, gs = self._get_prompts_range(self._prompt_cursor, chunk_n)
+                if not ps:
+                    return None
+                self._prompt_cursor += len(ps)
+                enc = self._tokenizer(
+                    ps, add_special_tokens=False, truncation=True, max_length=max_prompt_len,
+                )["input_ids"]
+                for ids, gt_val in zip(enc, gs):
+                    pidx = state["next_pidx"]
+                    state["next_pidx"] = pidx + 1
+                    prompt_buf.append((pidx, list(ids), gt_val))
+            return prompt_buf.pop(0) if prompt_buf else None
+
+        def _fill_servers(force: bool = False) -> None:
+            nonlocal last_dispatch_ts
+            n_ready_valid = sum(1 for v in ready.values() if v["is_valid"])
+            if n_ready_valid >= train_prompts:
+                return
+            _refresh_live_loads(force_poll=force)
+            # Little's Law pipeline bound: allow enough multi-age groups (~4.5x quota)
+            # while actual live sequences & KV usage stay strictly bounded per replica.
+            max_inflight_groups = max(num_servers * 24, train_prompts * 5 - len(ready))
+            added_any = False
+            while len(in_flight) < max_inflight_groups:
+                eligible = [
+                    s_i for s_i in range(num_servers)
+                    if kv_ratios[s_i] < kv_ceiling
+                    and live_seqs[s_i] + g <= seq_budget
+                    and (force or added_any or live_seqs[s_i] <= refill_threshold)
+                ]
+                if not eligible:
+                    break
+                best_s = min(eligible, key=lambda s_i: live_seqs[s_i])
+                nxt = _pop_prompt()
+                if nxt is None:
+                    break
+                pidx, p_ids, gt_val = nxt
+                gid = f"p{pidx}-b{step}"
+                ref = servers[best_s].generate_group.remote(gid, p_ids, g, sp)
+                in_flight[ref] = (best_s, pidx, gid, step, p_ids, gt_val)
+                server_load[best_s] += 1
+                live_seqs[best_s] += g
+                # Conservatively bump estimated kv_ratio by ~1.5% per new 16-seq group until next poll
+                kv_ratios[best_s] += 0.015
+                server_gids[best_s].add(gid)
+                added_any = True
+            if added_any:
+                last_dispatch_ts = time.monotonic()
+
+        def _ingest_ref(ref: Any) -> None:
+            s_idx, pidx, gid, b_step, p_ids, gt_val = in_flight.pop(ref)
+            server_load[s_idx] -= 1
+            live_seqs[s_idx] = max(0, live_seqs[s_idx] - (g if b_step == step else 2))
+            server_gids[s_idx].discard(gid)
+            outs = ray.get(ref)
+            if not outs:
+                return
+            gts_g = [gt_val] * g
+            token_lists = [list(o.get("token_ids", [])) for o in outs]
+            texts = self._tokenizer.batch_decode(token_lists, skip_special_tokens=True)
+            rewards_t, details = compute_math_reward(texts, gts_g)
+            accs_list = [1.0 if d["acc"] else 0.0 for d in details]
+            _, kept_u = filter_groups_keep_mask(accs_list, [0] * g)
+            is_valid = len(kept_u) > 0
+            state["seen_done"] += 1
+            if is_valid:
+                state["seen_valid"] += 1
+            ready[pidx] = {
+                "prompt_ids": p_ids,
+                "token_lists": token_lists,
+                "logprobs": [o.get("logprobs") for o in outs] if want_lp else None,
+                "texts": texts,
+                "gt": gt_val,
+                "rewards": rewards_t,
+                "accs": accs_list,
+                "details": details,
+                "is_valid": is_valid,
+                "birth_step": b_step,
+            }
+
+        def _can_finish_step() -> bool:
+            n_valid = sum(1 for v in ready.values() if v["is_valid"])
+            if n_valid < train_prompts:
+                return False
+            for (_, _, _, b_step, _, _) in in_flight.values():
+                if step - b_step >= max_lag_steps:
+                    return False
+            return True
+
+        _fill_servers(force=True)
+
+        max_new_dispatches = max_rounds * max(gen_prompts, train_prompts * 3)
+        dispatched_guard = 0
+        while not _can_finish_step():
+            if not in_flight:
+                _fill_servers(force=True)
+                if not in_flight:
+                    break
+            done_refs, _ = ray.wait(list(in_flight.keys()), num_returns=1, timeout=1.5)
+            for ref in done_refs:
+                _ingest_ref(ref)
+                dispatched_guard += 1
+            if _can_finish_step() or dispatched_guard >= max_new_dispatches:
+                break
+            _fill_servers(force=False)
+
+        # Pause remaining in-flight trajectories in place across the weight update!
+        if in_flight:
+            state["paused_seqs"] = self._ray_rollout_mgr.pause_all()
+            state["paused"] = True
+            # Harvest any groups whose outputs landed right before the pause fence
+            if in_flight:
+                just_done, _ = ray.wait(list(in_flight.keys()), num_returns=len(in_flight), timeout=0.0)
+                for ref in just_done:
+                    _ingest_ref(ref)
+        else:
+            state["paused_seqs"] = [0] * num_servers
+            state["paused"] = False
+
+        # Pop oldest completed groups in strict FIFO global_pidx order up to train_prompts valid groups
+        sorted_pidxs = sorted(ready.keys())
+        eval_entries: list[dict[str, Any]] = []
+        chosen_entries: list[dict[str, Any]] = []
+        for pidx in sorted_pidxs:
+            ent = ready.pop(pidx)
+            eval_entries.append(ent)
+            if ent["is_valid"]:
+                chosen_entries.append(ent)
+                if len(chosen_entries) >= train_prompts:
+                    break
+
+        if not chosen_entries:
+            raise RuntimeError("Partial rollout collected no valid groups; check dataset or max_num_gen_batches.")
+
+        all_rewards = torch.cat([e["rewards"] for e in eval_entries], dim=0)
+        all_accs = [a for e in eval_entries for a in e["accs"]]
+        all_lens = [len(tl) for e in eval_entries for tl in e["token_lists"]]
+        all_details = [d for e in eval_entries for d in e["details"]]
+        total_n = len(all_lens)
+        acc_frac = sum(all_accs) / max(1, total_n)
+        cap_hits = sum(1 for ln in all_lens if max_resp_len > 0 and ln >= max_resp_len)
+        invalid_cnt = sum(1 for d in all_details if d.get("pred") == "[INVALID]")
+        n_onpolicy_grp = sum(1 for e in chosen_entries if e["birth_step"] == step)
+        max_grp_lag = max((step - e["birth_step"] for e in chosen_entries), default=0)
+
+        if self._rank == 0:
+            logger.info(
+                "Rollout reward: N=%d accuracy=%.4f mean=%.4f",
+                total_n, acc_frac, float(all_rewards.mean().item()),
+            )
+            logger.info(
+                "Rollout response diagnostics: tokens_mean=%.1f tokens_max=%d "
+                "cap_hits=%d/%d invalid_format=%d/%d",
+                sum(all_lens) / max(1, total_n),
+                max(all_lens, default=0),
+                cap_hits, total_n, invalid_cnt, total_n,
+            )
+            logger.info(
+                "[step %d] filter_groups round 1: kept %d/%d prompt groups (total %d/%d) | "
+                "partial: onpolicy=%d/%d carried=%d max_lag=%d paused_inflight=%d ready_backlog=%d",
+                step, len(chosen_entries), len(eval_entries),
+                len(chosen_entries), train_prompts,
+                n_onpolicy_grp, len(chosen_entries),
+                len(chosen_entries) - n_onpolicy_grp, max_grp_lag,
+                len(in_flight), len(ready),
+            )
+
+        seqs_tok: list[list[int]] = []
+        prompt_lengths: list[int] = []
+        responses: list[str] = []
+        gts_exp: list[str] = []
+        resp_lps: list[list[float] | None] = []
+        chosen_rewards_list: list[torch.Tensor] = []
+        onpolicy_flags: list[float] = []
+
+        for entry in chosen_entries:
+            p_ids = entry["prompt_ids"]
+            plen = len(p_ids)
+            is_onp = 1.0 if entry["birth_step"] == step else 0.0
+            chosen_rewards_list.append(entry["rewards"])
+            for j in range(g):
+                g_ids = entry["token_lists"][j]
+                seqs_tok.append(p_ids + g_ids)
+                prompt_lengths.append(plen)
+                responses.append(entry["texts"][j])
+                gts_exp.append(entry["gt"])
+                onpolicy_flags.append(is_onp)
+                if want_lp:
+                    lps = entry["logprobs"][j] if entry["logprobs"] is not None else None
+                    resp_lps.append(lps if lps is not None else [0.0] * len(g_ids))
+
+        b = len(seqs_tok)
+        max_len = max(len(s) for s in seqs_tok)
+        sequences = torch.full((b, max_len), pad_id, dtype=torch.long)
+        seq_mask = torch.zeros((b, max_len), dtype=torch.long)
+        for i, s in enumerate(seqs_tok):
+            start = max_len - len(s)
+            sequences[i, start:] = torch.tensor(s, dtype=torch.long)
+            seq_mask[i, start:] = 1
+
+        rollout_lp = None
+        if want_lp:
+            rollout_lp = torch.zeros((b, max_len - 1), dtype=torch.float32)
+            for i, s in enumerate(seqs_tok):
+                lps = resp_lps[i]
+                if not lps:
+                    continue
+                start = max_len - len(s)
+                resp_start = start + prompt_lengths[i] - 1
+                src_lo = max(0, -resp_start)
+                dst_lo = max(0, resp_start)
+                n_copy = min(len(lps) - src_lo, (max_len - 1) - dst_lo)
+                if n_copy > 0:
+                    rollout_lp[i, dst_lo : dst_lo + n_copy] = torch.tensor(
+                        lps[src_lo : src_lo + n_copy], dtype=torch.float32,
+                    )
+
+        sequences = sequences.to(self._device)
+        seq_mask = seq_mask.to(self._device)
+        rewards = torch.cat(chosen_rewards_list, dim=0).to(self._device)
+        if rollout_lp is not None:
+            rollout_lp = rollout_lp.to(self._device)
+        self._last_onpolicy_mask = torch.tensor(onpolicy_flags, dtype=torch.float32, device=self._device)
 
         return sequences, seq_mask, prompt_lengths, rewards, responses, gts_exp, rollout_lp, {}
 
@@ -4586,6 +4953,9 @@ class RLTrainer:
                 tensors["ref_log_probs"] = ref_log_probs
             if rollout_lp is not None:
                 tensors["rollout_log_probs"] = rollout_lp
+            if getattr(self, "_last_onpolicy_mask", None) is not None:
+                tensors["onpolicy_mask"] = self._last_onpolicy_mask
+                self._last_onpolicy_mask = None
             batch_meta: dict[str, Any] = {
                 "algorithm": self.config.algorithm.name,
                 "response_lengths": response_lengths,
@@ -4782,6 +5152,7 @@ class RLTrainer:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+        self._cleanup_partial_rollout()
         for cb in self.callbacks:
             cb.on_train_end(self)
         logger.info("RLTrainer.train (ray-controller) finished after %d steps.", total_steps)

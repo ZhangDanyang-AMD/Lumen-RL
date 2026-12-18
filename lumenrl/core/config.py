@@ -250,6 +250,8 @@ class AtomConfig:
     data_parallel_size: int = 1
     expert_parallel_size: int = 1
     enable_prefix_caching: bool = False
+    partial_rollout: bool = False
+    partial_max_lag_steps: int = 6
     online_quant_config: Optional[dict] = None
     engine_kwargs: dict[str, Any] = field(default_factory=dict)
 
