@@ -1538,8 +1538,8 @@ class LumenActorWorker(BaseWorker):
             )
 
         # ATOM's receive loop needs the whole bucket for its largest tensor
-        # and one mapping per cycle, so it keeps the verl protocol.
-        legacy = {"gc_collect": True, "double_buffer": False} if is_atom else {}
+        # and one mapping per cycle; gc_collect is only needed for CUDA-IPC handles.
+        legacy = {"gc_collect": not bool(use_shm), "double_buffer": False} if is_atom else {}
 
         stream = _gen()
         if fp8_quantize:

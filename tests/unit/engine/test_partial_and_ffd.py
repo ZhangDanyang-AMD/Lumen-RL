@@ -110,3 +110,75 @@ def test_partial_rollout_onpolicy_mask_routing() -> None:
     # Row 1 (carried-over, exp(-0.1 - (-2.0)) = exp(1.9) = 6.68 > 1.28 with positive advantage):
     # PPO trust-region upper clip [1 + 0.28] MUST clip gradient to 0!
     assert logp.grad[1].abs().sum().item() == 0.0
+
+
+def test_mxfp4_wgrad_non256_row_alignment() -> None:
+    import pytest
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/ROCm required for MXFP4 GEMM")
+
+    import torch.nn.functional as F
+    from lumenrl.quantization.mxfp4 import (
+        MXFP4Linear,
+        MXFP4Merged2Linear,
+        mxfp4_step_weight_cache,
+    )
+
+    torch.manual_seed(42)
+    M, K, N = 9760, 4096, 12288  # M % 256 == 32 (previously triggered 7.4x Triton fallback)
+    x = torch.randn(M, K, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+    w1 = torch.randn(N, K, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+    w2 = torch.randn(N, K, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+    dy1 = torch.randn(M, N, dtype=torch.bfloat16, device="cuda")
+    dy2 = torch.randn(M, N, dtype=torch.bfloat16, device="cuda")
+
+    slot: dict = {}
+    with mxfp4_step_weight_cache():
+        with torch.no_grad():
+            g_ng, u_ng = MXFP4Merged2Linear.apply(x, w1, w2, True, slot)
+            y_single_ng = MXFP4Linear.apply(x, w1, True, {})
+        g, u = MXFP4Merged2Linear.apply(x, w1, w2, True, slot)
+        assert torch.equal(g_ng, g.detach())
+        assert torch.equal(u_ng, u.detach())
+        assert torch.allclose(y_single_ng, g_ng, atol=2e-2, rtol=2e-2)
+        torch.autograd.backward((g, u), (dy1, dy2))
+
+    dx_ref = dy1.float() @ w1.float() + dy2.float() @ w2.float()
+    dw1_ref = dy1.float().t() @ x.float()
+    dw2_ref = dy2.float().t() @ x.float()
+    assert F.cosine_similarity(x.grad.float().flatten(), dx_ref.flatten(), dim=0).item() > 0.97
+    assert F.cosine_similarity(w1.grad.float().flatten(), dw1_ref.flatten(), dim=0).item() > 0.97
+    assert F.cosine_similarity(w2.grad.float().flatten(), dw2_ref.flatten(), dim=0).item() > 0.97
+
+
+def test_bucketed_shm_weight_transfer_roundtrip() -> None:
+    import asyncio
+    import threading
+    import uuid
+    from lumenrl.engine.inference.bucketed_weight_transfer import (
+        BucketedWeightReceiver,
+        BucketedWeightSender,
+    )
+
+    dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    sock = f"ipc:///tmp/test_lumen_shm_{uuid.uuid4().hex[:10]}.sock"
+    t_a = torch.arange(0, 65536, dtype=torch.float32, device=dev).to(torch.bfloat16).view(256, 256)
+    t_b = torch.randn(128, 512, dtype=torch.bfloat16, device=dev)
+    received: dict[str, torch.Tensor] = {}
+
+    def _recv_worker() -> None:
+        r = BucketedWeightReceiver(zmq_handle=sock, device=dev, use_shm=True, expected_version=7)
+        r.receive_weights(lambda items: received.update({k: v.clone() for k, v in items}))
+
+    th = threading.Thread(target=_recv_worker, daemon=True)
+    th.start()
+    s = BucketedWeightSender(
+        zmq_handle=sock, bucket_size_mb=8, use_shm=True, version=7,
+        gc_collect=False, double_buffer=False,
+    )
+    asyncio.run(s.async_send_weights([("w_a", t_a), ("w_b", t_b)]))
+    th.join(timeout=10.0)
+    assert torch.equal(received["w_a"], t_a)
+    assert torch.equal(received["w_b"], t_b)
+

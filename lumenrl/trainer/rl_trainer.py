@@ -2841,13 +2841,13 @@ class RLTrainer:
         servers = list(self._ray_rollout_mgr.servers)
         num_servers = len(servers)
         max_seqs = int(getattr(vcfg, "max_num_seqs", 64) or 64)
-        # Closed-loop sequence & KV-pressure admission: poll actual live sequence
-        # count and KV ratio on each replica so GPUs stay pinned at ~368 active
-        # sequences/replica while KV usage stays below kv_ceiling (0 preemptions).
-        default_seq_budget = min(max_seqs, 368)
+        # Closed-loop sequence & KV-pressure admission: keep ~336 active sequences
+        # per replica and cap total pipeline depth (~2.6x quota) so decode stays
+        # compute-saturated while cross-step KV recompute volume stays small.
+        default_seq_budget = min(max_seqs, 336)
         seq_budget = int(os.environ.get("LUMENRL_PARTIAL_SEQ_BUDGET", str(default_seq_budget)) or default_seq_budget)
-        refill_threshold = max(g, seq_budget - 4 * g)
-        kv_ceiling = float(os.environ.get("LUMENRL_PARTIAL_KV_CEIL", "0.68") or 0.68)
+        refill_threshold = max(g, seq_budget - 3 * g)
+        kv_ceiling = float(os.environ.get("LUMENRL_PARTIAL_KV_CEIL", "0.65") or 0.65)
         cfg_lag = int(getattr(acfg, "partial_max_lag_steps", 6) or 6)
         max_lag_steps = max(1, int(os.environ.get("LUMENRL_PARTIAL_MAX_LAG", str(cfg_lag)) or cfg_lag))
 
@@ -2888,7 +2888,7 @@ class RLTrainer:
         def _refresh_live_loads(force_poll: bool = False) -> None:
             nonlocal last_poll_ts
             now_m = time.monotonic()
-            if not force_poll and (now_m - last_dispatch_ts < 0.8 or now_m - last_poll_ts < 1.2):
+            if not force_poll and (now_m - last_dispatch_ts < 0.5 or now_m - last_poll_ts < 0.8):
                 return
             try:
                 pairs = self._ray_rollout_mgr.live_loads()
@@ -2921,9 +2921,9 @@ class RLTrainer:
             if n_ready_valid >= train_prompts:
                 return
             _refresh_live_loads(force_poll=force)
-            # Little's Law pipeline bound: allow enough multi-age groups (~4.5x quota)
-            # while actual live sequences & KV usage stay strictly bounded per replica.
-            max_inflight_groups = max(num_servers * 24, train_prompts * 5 - len(ready))
+            # Bound multi-age pipeline depth (~2.6x quota) so paused_inflight stays
+            # around ~40-50 groups (minimal cross-step KV recompute & max_lag <= 3).
+            max_inflight_groups = max(num_servers * 16, int(train_prompts * 2.6) - len(ready))
             added_any = False
             while len(in_flight) < max_inflight_groups:
                 eligible = [
@@ -3000,7 +3000,10 @@ class RLTrainer:
                 _fill_servers(force=True)
                 if not in_flight:
                     break
-            done_refs, _ = ray.wait(list(in_flight.keys()), num_returns=1, timeout=1.5)
+            done_refs, rem_refs = ray.wait(list(in_flight.keys()), num_returns=1, timeout=0.8)
+            if done_refs and rem_refs:
+                extra_done, _ = ray.wait(rem_refs, num_returns=len(rem_refs), timeout=0.0)
+                done_refs = list(done_refs) + list(extra_done)
             for ref in done_refs:
                 _ingest_ref(ref)
                 dispatched_guard += 1

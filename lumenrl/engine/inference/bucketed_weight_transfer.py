@@ -27,6 +27,7 @@ layer is required here.
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import logging
 import os
@@ -40,6 +41,59 @@ from torch.multiprocessing.reductions import reduce_tensor
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LUMENRL_LOGGING_LEVEL", "INFO"))
+
+_HIP_LIB: ctypes.CDLL | None | bool = None
+
+
+def _get_hip_lib() -> ctypes.CDLL | None:
+    global _HIP_LIB
+    if _HIP_LIB is False:
+        return None
+    if _HIP_LIB is not None:
+        return _HIP_LIB  # type: ignore[return-value]
+    for soname in ("libamdhip64.so", "libamdhip64.so.6"):
+        try:
+            lib = ctypes.CDLL(soname)
+            lib.hipHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+            lib.hipHostRegister.restype = ctypes.c_int
+            lib.hipHostUnregister.argtypes = [ctypes.c_void_p]
+            lib.hipHostUnregister.restype = ctypes.c_int
+            _HIP_LIB = lib
+            return lib
+        except Exception:
+            continue
+    _HIP_LIB = False
+    return None
+
+
+def hip_pin_host_tensor(buf: torch.Tensor) -> int | None:
+    """Page-lock an existing CPU/SHM buffer in-place via ``hipHostRegister`` for ~50 GB/s SDMA."""
+    if not torch.cuda.is_available() or buf.is_cuda or buf.numel() == 0:
+        return None
+    if os.getenv("LUMENRL_SHM_HIP_REGISTER", "1") == "0":
+        return None
+    lib = _get_hip_lib()
+    if lib is None:
+        return None
+    ptr = int(buf.data_ptr())
+    nbytes = int(buf.numel() * buf.element_size())
+    try:
+        rc = int(lib.hipHostRegister(ctypes.c_void_p(ptr), ctypes.c_size_t(nbytes), ctypes.c_uint(0)))
+        return ptr if rc == 0 else None
+    except Exception:
+        return None
+
+
+def hip_unpin_host_ptr(ptr: int | None) -> None:
+    if ptr is None:
+        return
+    lib = _get_hip_lib()
+    if lib is None:
+        return
+    try:
+        lib.hipHostUnregister(ctypes.c_void_p(int(ptr)))
+    except Exception:
+        pass
 
 
 def _debug_enabled() -> bool:
@@ -190,6 +244,7 @@ class BucketedWeightSender:
         self.socket = None
         self.buffer = None
         self.shm = None
+        self._pinned_ptr: int | None = None
         self._slot = 0
         # Wall-clock seconds per phase of the last send, plus counts. ``sync_s``
         # absorbs the async bucket copies; ``ack_s`` is time the receiver held us.
@@ -219,35 +274,33 @@ class BucketedWeightSender:
         }
         self._slot = 0
 
-        pinned_stage: Optional[torch.Tensor] = None
-        if self.use_shm and torch.cuda.is_available():
-            try:
-                pinned_stage = torch.empty(self.bucket_size, dtype=torch.uint8, pin_memory=True)
-            except Exception:
-                pinned_stage = None
-
-        def _flush(meta: dict, is_last: bool, cur_offset: int = 0) -> None:
-            t0 = time.perf_counter()
-            _sync()
-            if pinned_stage is not None and cur_offset > 0:
-                slot_base = self._slot * self.bucket_size
-                self.buffer[slot_base : slot_base + cur_offset].copy_(pinned_stage[:cur_offset])
-            t1 = time.perf_counter()
-            ack_early = self.double_buffer and not is_last
-            self.socket.send_pyobj(self._control(meta, is_last, ack_early))
-            self.socket.recv()
-            st["sync_s"] += t1 - t0
-            st["ack_s"] += time.perf_counter() - t1
-            st["buckets"] += 1
-            # An early ack for this bucket arrives only after the receiver has
-            # finished the previous one, so the other slot is free now.
-            self._slot = (self._slot + 1) % self.num_slots
-
         try:
             t0 = time.perf_counter()
             self._init_socket()
             self._init_buffer()
             st["setup_s"] = time.perf_counter() - t0
+
+            pinned_stage: torch.Tensor | None = None
+            if self.use_shm and self._pinned_ptr is None and torch.cuda.is_available():
+                try:
+                    pinned_stage = torch.empty(self.bucket_size, dtype=torch.uint8, pin_memory=True)
+                except Exception:
+                    pinned_stage = None
+
+            def _flush(meta: dict, is_last: bool, cur_offset: int = 0) -> None:
+                t0_f = time.perf_counter()
+                _sync()
+                if pinned_stage is not None and cur_offset > 0:
+                    slot_base = self._slot * self.bucket_size
+                    self.buffer[slot_base : slot_base + cur_offset].copy_(pinned_stage[:cur_offset])
+                t1_f = time.perf_counter()
+                ack_early = self.double_buffer and not is_last
+                self.socket.send_pyobj(self._control(meta, is_last, ack_early))
+                self.socket.recv()
+                st["sync_s"] += t1_f - t0_f
+                st["ack_s"] += time.perf_counter() - t1_f
+                st["buckets"] += 1
+                self._slot = (self._slot + 1) % self.num_slots
 
             offset = 0
             bucket_meta: dict[str, TensorMetadata] = {}
@@ -292,7 +345,6 @@ class BucketedWeightSender:
 
             _flush(bucket_meta, True, offset)
         finally:
-            del pinned_stage
             t0 = time.perf_counter()
             self._cleanup()
             st["cleanup_s"] = time.perf_counter() - t0
@@ -323,6 +375,7 @@ class BucketedWeightSender:
             shm_name = f"lumen_weights_{uuid.uuid4().hex}"
             shm = create_shared_memory(size, shm_name)
             buffer = torch.frombuffer(shm.buf, dtype=torch.uint8)
+            self._pinned_ptr = hip_pin_host_tensor(buffer)
             self.socket.send_pyobj({"name": shm_name, "size": size})
 
         self.socket.recv()
@@ -339,6 +392,9 @@ class BucketedWeightSender:
                 os.remove(ipc_path)
             except OSError:
                 pass
+        if self._pinned_ptr is not None:
+            hip_unpin_host_ptr(self._pinned_ptr)
+            self._pinned_ptr = None
         del self.buffer
         self.buffer = None
         if self.shm is not None:
@@ -347,7 +403,7 @@ class BucketedWeightSender:
             del self.shm
             self.shm = None
         _timed_cleanup(
-            self.stats, gc_collect=self.gc_collect, ipc_collect=True, empty_cache=True,
+            self.stats, gc_collect=self.gc_collect, ipc_collect=not self.use_shm, empty_cache=True,
         )
 
     def _direct_send_large_weight(self, name: str, weight: torch.Tensor) -> None:

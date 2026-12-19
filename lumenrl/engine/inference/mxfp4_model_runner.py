@@ -154,14 +154,81 @@ class MXFP4ModelRunner(RLHFModelRunner):
                 _restore_weight(mod)
         return super()._open_sync()
 
+    def _close_shm_cache(self) -> None:
+        cache = getattr(self, "_shm_cache", None)
+        if cache is None:
+            return
+        self._shm_cache = None
+        _name, shm, buf_t, pinned_ptr = cache
+        from lumenrl.engine.inference.bucketed_weight_transfer import hip_unpin_host_ptr
+
+        hip_unpin_host_ptr(pinned_ptr)
+        del buf_t
+        try:
+            shm.close()
+        except Exception:
+            pass
+
+    def _discard_failed_weight_sync(self):
+        self._close_shm_cache()
+        return super()._discard_failed_weight_sync()
+
+    def update_weights_from_shm(
+        self,
+        shm_name: str,
+        bucket_meta: dict,
+        is_last: bool = True,
+        require_full: bool = False,
+    ) -> int:
+        from multiprocessing import shared_memory as _shm_mod
+        from unittest.mock import patch
+
+        from atom.rollout.weight_bucket import bucket_entries, decode_bucket
+        from atom.rollout.weight_updater import _refused_if_it_raises
+
+        from lumenrl.engine.inference.bucketed_weight_transfer import hip_pin_host_tensor
+
+        self._module_readers_awaited = False
+        try:
+            cache = getattr(self, "_shm_cache", None)
+            if cache is not None and cache[0] != shm_name:
+                self._close_shm_cache()
+                cache = None
+            if cache is None:
+                with (
+                    _refused_if_it_raises(self.label),
+                    patch(
+                        "multiprocessing.resource_tracker.register",
+                        lambda *args, **kwargs: None,
+                    ),
+                ):
+                    shm = _shm_mod.SharedMemory(name=shm_name)
+                buf_t = torch.frombuffer(shm.buf, dtype=torch.uint8)
+                pinned_ptr = hip_pin_host_tensor(buf_t)
+                cache = (shm_name, shm, buf_t, pinned_ptr)
+                self._shm_cache = cache
+
+            with _refused_if_it_raises(self.label):
+                views = decode_bucket(bucket_entries(bucket_meta), cache[2])
+            return self._write_batch(
+                "SHM", views, complete=is_last, require_full=require_full
+            )
+        except Exception:
+            self._discard_failed_weight_sync()
+            raise
+        finally:
+            if is_last:
+                self._close_shm_cache()
+
     def _complete_sync(self, require_full, clear_kv_cache=True):
+        self._close_shm_cache()
         super()._complete_sync(require_full, clear_kv_cache)
         with torch.no_grad():
             for mod in self._mxfp4_linears:
                 p, s = _encode_weight(mod.weight.data, mod._mxfp4_preshuf)
                 mod._mxfp4_w.copy_(p)
                 mod._mxfp4_s.copy_(s)
+                del p, s
                 _free_weight(mod)  # back to FP4-only steady state
-        gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.synchronize(self.device)

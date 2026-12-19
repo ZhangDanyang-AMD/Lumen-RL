@@ -140,13 +140,13 @@ def linear_preshuffled(
                 sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
                 dtype=dtypes.bf16, bpreshuffle=True,
             )
-            y = y2[:m] + y2[m:m2]
+            y = y2[:m].add_(y2[m:m2])
         else:
             sp, ss_shuf, _ = resq_quantize_preshuffled(x2, pad_packed_32=False, need_raw_main_scale=False)
             w_triton = w_asm.view(torch.uint8).view(n // 16, (k // 2) * 16)
             ws_stripe = ws_asm.view(torch.uint8).view(-1, ws_asm.shape[-1] * 32)
             y2 = gemm_afp4wfp4_preshuffle(sp, w_triton, ss_shuf, ws_stripe, dtype=torch.bfloat16)
-            y = y2[:m] + y2[m:m2]
+            y = y2[:m].add_(y2[m:m2])
     else:
         p, s = quantize(x2)
         if m >= 256:
@@ -245,10 +245,12 @@ class MXFP4Linear(torch.autograd.Function):
 
             if resq:
                 m2 = 2 * m
+                need_save = any(ctx.needs_input_grad)
                 sp, ss_shuf, raw_s = resq_quantize_preshuffled(
-                    x2, pad_packed_32=True, need_raw_main_scale=True,
+                    x2, pad_packed_32=True, need_raw_main_scale=need_save,
                 )
-                ctx.save_for_backward(sp[:m], raw_s, weight)
+                if need_save:
+                    ctx.save_for_backward(sp[:m], raw_s, weight)
                 y2 = aiter.gemm_a4w4(
                     sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
                     dtype=dtypes.bf16, bpreshuffle=True,
@@ -293,7 +295,12 @@ class MXFP4Linear(torch.autograd.Function):
         dy2 = dy.reshape(-1, dy.shape[-1]).to(torch.bfloat16)
         m, n = dy2.shape
         k = weight.shape[1]
-        rows = -(-m // BLOCK) * BLOCK
+        # Align padded rows to 256 when wgrad can use preshuffled ASM gemm_a4w4
+        # (can_preshuffle(k, rows) requires rows % 256 == 0; zero-padded tail rows
+        # contribute exact 0 to dw = dy^T @ x and avoid a 7.4x Triton fallback).
+        want_wgrad_asm = ctx.needs_input_grad[1] and (k % 16 == 0) and (n >= 256) and (m >= 128)
+        row_align = 256 if want_wgrad_asm else BLOCK
+        rows = -(-m // row_align) * row_align
         sign = _h16_sign(dy.device)
         gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
             _pad_rows(dy2, rows).contiguous(), sign,
@@ -375,8 +382,12 @@ def _merged_fwd_core(ctx, x: torch.Tensor, weights: tuple[torch.Tensor, ...], re
 
         if resq:
             m2 = 2 * m
-            sp, ss_shuf, raw_s = resq_quantize_preshuffled(x2, pad_packed_32=True, need_raw_main_scale=True)
-            ctx.save_for_backward(sp[:m], raw_s, *weights)
+            need_save = any(ctx.needs_input_grad)
+            sp, ss_shuf, raw_s = resq_quantize_preshuffled(
+                x2, pad_packed_32=True, need_raw_main_scale=need_save,
+            )
+            if need_save:
+                ctx.save_for_backward(sp[:m], raw_s, *weights)
             y2 = aiter.gemm_a4w4(
                 sp.view(dtypes.fp4x2), w_asm, ss_shuf.view(dtypes.fp8_e8m0), ws_asm,
                 dtype=dtypes.bf16, bpreshuffle=True,
@@ -426,16 +437,27 @@ def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
     sizes = ctx.sizes
     cache_slot = ctx.cache_slot
 
-    dy_cat = torch.cat([d.reshape(-1, d.shape[-1]).to(torch.bfloat16) for d in dys], dim=-1)
-    m, n = dy_cat.shape
+    m = dys[0].numel() // sizes[0]
+    n = sum(sizes)
     k = weights[0].shape[1]
-    rows = -(-m // BLOCK) * BLOCK
-    sign = _h16_sign(dy_cat.device)
+    need_any_wgrad = any(ctx.needs_input_grad[1 : 1 + len(weights)])
+    want_wgrad_asm = need_any_wgrad and (k % 16 == 0) and (n >= 256) and (m >= 128)
+    row_align = 256 if want_wgrad_asm else BLOCK
+    rows = -(-m // row_align) * row_align
+    dy_pad = torch.empty((rows, n), dtype=torch.bfloat16, device=dys[0].device)
+    if rows > m:
+        dy_pad[m:].zero_()
+    col = 0
+    for d, sz in zip(dys, sizes):
+        dy_pad[:m, col : col + sz].copy_(d.reshape(m, sz))
+        col += sz
+
+    sign = _h16_sign(dy_pad.device)
     gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
-        _pad_rows(dy_cat, rows).contiguous(), sign,
+        dy_pad, sign,
         use_sr_row=True, use_sr_transposed=True, philox_seed=_seed(),
     )
-    del dy_cat
+    del dy_pad
 
     if can_preshuffle(k, n) and rows >= 256:
         wt_asm = wts_asm = None
