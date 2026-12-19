@@ -182,3 +182,35 @@ def test_bucketed_shm_weight_transfer_roundtrip() -> None:
     assert torch.equal(received["w_a"], t_a)
     assert torch.equal(received["w_b"], t_b)
 
+
+def test_compact_resq_and_pack_merged_dys_bit_exact() -> None:
+    import pytest
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/ROCm required for Triton MXFP4 kernels")
+
+    from lumenrl.quantization.mxfp4_kernels import (
+        pack_merged_dys_padded,
+        resq_quantize,
+        resq_quantize_preshuffled,
+        shuffle_scale_fast,
+    )
+
+    for m in (1, 15, 16, 17, 31, 32, 33, 255, 256, 257, 1023):
+        x = torch.randn(m, 4096, dtype=torch.bfloat16, device="cuda")
+        sp_ref, ss_ref = resq_quantize(x)
+        sp_got, ss_got, raw_got = resq_quantize_preshuffled(x, pad_packed_32=True, need_raw_main_scale=True)
+        assert torch.equal(sp_got[: 2 * m], sp_ref)
+        assert torch.equal(raw_got, ss_ref[:m])
+        if 2 * m >= 32:
+            assert torch.equal(ss_got, shuffle_scale_fast(ss_ref))
+
+    for sizes in ((12288, 12288), (4096, 1024, 1024)):
+        m, rows = 960, 1024
+        dys = tuple(torch.randn(m, s, dtype=torch.bfloat16, device="cuda") for s in sizes)
+        got = pack_merged_dys_padded(dys, sizes, m, rows)
+        ref = torch.zeros((rows, sum(sizes)), dtype=torch.bfloat16, device="cuda")
+        ref[:m] = torch.cat(dys, dim=-1)
+        assert torch.equal(got, ref)
+
+

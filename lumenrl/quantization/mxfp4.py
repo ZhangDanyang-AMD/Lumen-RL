@@ -295,20 +295,30 @@ class MXFP4Linear(torch.autograd.Function):
         dy2 = dy.reshape(-1, dy.shape[-1]).to(torch.bfloat16)
         m, n = dy2.shape
         k = weight.shape[1]
-        # Align padded rows to 256 when wgrad can use preshuffled ASM gemm_a4w4
+        need_wgrad = bool(ctx.needs_input_grad[1])
+        # Align padded rows to 256 when wgrad/dgrad can use preshuffled ASM gemm_a4w4
         # (can_preshuffle(k, rows) requires rows % 256 == 0; zero-padded tail rows
-        # contribute exact 0 to dw = dy^T @ x and avoid a 7.4x Triton fallback).
-        want_wgrad_asm = ctx.needs_input_grad[1] and (k % 16 == 0) and (n >= 256) and (m >= 128)
-        row_align = 256 if want_wgrad_asm else BLOCK
+        # contribute exact 0 to dw = dy^T @ x and enable fused swizzle_scale/shuffle_data).
+        want_256 = (k % 16 == 0) and (n >= 256) and (m >= 128)
+        row_align = 256 if want_256 else BLOCK
         rows = -(-m // row_align) * row_align
+        dgrad_asm = can_preshuffle(k, n) and rows >= 256
+        wgrad_asm = can_preshuffle(k, rows) and n >= 256
+        fuse_swizzle = (
+            dgrad_asm
+            and (rows % 256 == 0)
+            and (n % 256 == 0)
+            and (not need_wgrad or (wgrad_asm and k >= 256 and k % 256 == 0))
+        )
         sign = _h16_sign(dy.device)
         gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
             _pad_rows(dy2, rows).contiguous(), sign,
             use_sr_row=True, use_sr_transposed=True, philox_seed=_seed(),
+            swizzle_scale=fuse_swizzle,
         )
 
         # dgrad: [rows, N] @ [K, N]^T -> [rows, K]
-        if can_preshuffle(k, n) and rows >= 256:
+        if dgrad_asm:
             wt_asm = wts_asm = None
             if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
                 pair = cache_slot.get("bwd")
@@ -318,7 +328,11 @@ class MXFP4Linear(torch.autograd.Function):
                 wt_asm, wts_asm = quantize_weight_preshuffled(weight.to(torch.bfloat16).t())
                 if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
                     cache_slot["bwd"] = (wt_asm, wts_asm)
-            gs_shuf = shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+            gs_shuf = (
+                gs.view(rows, n // BLOCK).view(dtypes.fp8_e8m0)
+                if fuse_swizzle
+                else shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+            )
             dx = aiter.gemm_a4w4(
                 gp.view(dtypes.fp4x2), wt_asm, gs_shuf, wts_asm,
                 dtype=dtypes.bf16, bpreshuffle=True,
@@ -328,17 +342,29 @@ class MXFP4Linear(torch.autograd.Function):
             dx = gemm(gp, gs, wtp, wts)[:m].view(ctx.x_shape).to(ctx.x_dtype)
 
         dw = None
-        if ctx.needs_input_grad[1]:
-            xtp, xts = dequant_hadamard_quant_mxfp4(_pad_rows(xp, rows), _pad_rows(xs, rows), sign)
-            if can_preshuffle(k, rows) and n >= 256:
-                xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
-                xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
-                gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
-                gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
-                dw = aiter.gemm_a4w4(
-                    gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
-                    dtype=dtypes.bf16, bpreshuffle=True,
-                )[:n].to(weight.dtype)
+        if need_wgrad:
+            xtp, xts = dequant_hadamard_quant_mxfp4(
+                _pad_rows(xp, rows), _pad_rows(xs, rows), sign,
+                swizzle_scale=fuse_swizzle, shuffle_data=fuse_swizzle,
+            )
+            if wgrad_asm:
+                if fuse_swizzle:
+                    xt_asm = xtp.view(dtypes.fp4x2)
+                    xts_asm = xts.view(k, rows // BLOCK).view(dtypes.fp8_e8m0)
+                    gts_shuf = gts.view(n, rows // BLOCK).view(dtypes.fp8_e8m0)
+                    dw = aiter.gemm_a4w4(
+                        gtp.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                        dtype=dtypes.bf16, bpreshuffle=True,
+                    )[:n].to(weight.dtype)
+                else:
+                    xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
+                    xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                    gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                    gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
+                    dw = aiter.gemm_a4w4(
+                        gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                        dtype=dtypes.bf16, bpreshuffle=True,
+                    )[:n].to(weight.dtype)
             else:
                 dw = gemm(gtp, gts, xtp, xts).to(weight.dtype)
         return dx, dw, None, None
@@ -429,7 +455,10 @@ def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
     from aiter.ops.triton.quant.fused_quant_transpose_hadamard_mxfp4 import (
         fused_quant_transpose_hadamard_mxfp4,
     )
-    from lumenrl.quantization.mxfp4_kernels import shuffle_scale_fast
+    from lumenrl.quantization.mxfp4_kernels import (
+        pack_merged_dys_padded,
+        shuffle_scale_fast,
+    )
 
     saved = ctx.saved_tensors
     xp, xs = saved[0], saved[1]
@@ -441,25 +470,28 @@ def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
     n = sum(sizes)
     k = weights[0].shape[1]
     need_any_wgrad = any(ctx.needs_input_grad[1 : 1 + len(weights)])
-    want_wgrad_asm = need_any_wgrad and (k % 16 == 0) and (n >= 256) and (m >= 128)
-    row_align = 256 if want_wgrad_asm else BLOCK
+    want_256 = (k % 16 == 0) and (n >= 256) and (m >= 128)
+    row_align = 256 if want_256 else BLOCK
     rows = -(-m // row_align) * row_align
-    dy_pad = torch.empty((rows, n), dtype=torch.bfloat16, device=dys[0].device)
-    if rows > m:
-        dy_pad[m:].zero_()
-    col = 0
-    for d, sz in zip(dys, sizes):
-        dy_pad[:m, col : col + sz].copy_(d.reshape(m, sz))
-        col += sz
+    dgrad_asm = can_preshuffle(k, n) and rows >= 256
+    wgrad_asm = can_preshuffle(k, rows) and n >= 256
+    fuse_swizzle = (
+        dgrad_asm
+        and (rows % 256 == 0)
+        and (n % 256 == 0)
+        and (not need_any_wgrad or (wgrad_asm and k >= 256 and k % 256 == 0))
+    )
+    dy_pad = pack_merged_dys_padded(dys, sizes, m, rows)
 
     sign = _h16_sign(dy_pad.device)
     gp, gs, gtp, gts = fused_quant_transpose_hadamard_mxfp4(
         dy_pad, sign,
         use_sr_row=True, use_sr_transposed=True, philox_seed=_seed(),
+        swizzle_scale=fuse_swizzle,
     )
     del dy_pad
 
-    if can_preshuffle(k, n) and rows >= 256:
+    if dgrad_asm:
         wt_asm = wts_asm = None
         if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
             pair = cache_slot.get("bwd")
@@ -471,7 +503,11 @@ def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
             del w_cat_t
             if _STEP_CACHE_ACTIVE and cache_slot is not None and cache_slot.get("epoch") == _STEP_CACHE_EPOCH:
                 cache_slot["bwd"] = (wt_asm, wts_asm)
-        gs_shuf = shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+        gs_shuf = (
+            gs.view(rows, n // BLOCK).view(dtypes.fp8_e8m0)
+            if fuse_swizzle
+            else shuffle_scale_fast(gs.view(torch.uint8)).view(dtypes.fp8_e8m0)
+        )
         dx = aiter.gemm_a4w4(
             gp.view(dtypes.fp4x2), wt_asm, gs_shuf, wts_asm,
             dtype=dtypes.bf16, bpreshuffle=True,
@@ -483,17 +519,29 @@ def _merged_bwd_core(ctx, dys: tuple[torch.Tensor, ...]):
         dx = gemm(gp, gs, wtp, wts)[:m].view(ctx.x_shape).to(ctx.x_dtype)
 
     dws = [None] * len(weights)
-    if any(ctx.needs_input_grad[1 : 1 + len(weights)]):
-        xtp, xts = dequant_hadamard_quant_mxfp4(_pad_rows(xp, rows), _pad_rows(xs, rows), sign)
-        if can_preshuffle(k, rows) and n >= 256:
-            xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
-            xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
-            gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
-            gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
-            dw_cat = aiter.gemm_a4w4(
-                gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
-                dtype=dtypes.bf16, bpreshuffle=True,
-            )[:n]
+    if need_any_wgrad:
+        xtp, xts = dequant_hadamard_quant_mxfp4(
+            _pad_rows(xp, rows), _pad_rows(xs, rows), sign,
+            swizzle_scale=fuse_swizzle, shuffle_data=fuse_swizzle,
+        )
+        if wgrad_asm:
+            if fuse_swizzle:
+                xt_asm = xtp.view(dtypes.fp4x2)
+                xts_asm = xts.view(k, rows // BLOCK).view(dtypes.fp8_e8m0)
+                gts_shuf = gts.view(n, rows // BLOCK).view(dtypes.fp8_e8m0)
+                dw_cat = aiter.gemm_a4w4(
+                    gtp.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                    dtype=dtypes.bf16, bpreshuffle=True,
+                )[:n]
+            else:
+                xt_asm = shuffle_weight(xtp.view(dtypes.fp4x2), layout=(16, 16))
+                xts_asm = shuffle_scale_fast(xts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                gts_shuf = shuffle_scale_fast(gts.view(torch.uint8)).view(dtypes.fp8_e8m0)
+                gtp_pad = _pad_rows(gtp.view(torch.uint8), -(-n // BLOCK) * BLOCK)
+                dw_cat = aiter.gemm_a4w4(
+                    gtp_pad.view(dtypes.fp4x2), xt_asm, gts_shuf, xts_asm,
+                    dtype=dtypes.bf16, bpreshuffle=True,
+                )[:n]
         else:
             dw_cat = gemm(gtp, gts, xtp, xts)
         for idx, chunk in enumerate(dw_cat.split(sizes, dim=0)):

@@ -67,16 +67,17 @@ def _resq_quant_kernel(
 @triton.jit
 def _resq_quant_shuffled_kernel(
     x_ptr, p_ptr, s_shuf_ptr, s_raw_ptr, M, P_ROWS, K, SN8, stride_xm,
+    N_ACT, PAD_BASE,
     WRITE_RAW: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr,
 ):
-    pid_m = tl.program_id(0)
-    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    raw_pid = tl.program_id(0)
     offs_p = tl.program_id(1) * (BLOCK_K // 2) + tl.arange(0, BLOCK_K // 2)
     offs_s = tl.program_id(1) * (BLOCK_K // 32) + tl.arange(0, BLOCK_K // 32)
     p_cols_ok = (offs_p < K // 2)[None, :]
     s_cols_ok = (offs_s < K // 32)[None, :]
 
-    if pid_m * BLOCK_M < M:
+    if raw_pid < N_ACT:
+        offs_m = raw_pid * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_k = tl.program_id(1) * BLOCK_K + tl.arange(0, BLOCK_K)
         row = (offs_m < M)[:, None]
         x = tl.load(
@@ -98,10 +99,10 @@ def _resq_quant_shuffled_kernel(
         if WRITE_RAW:
             s_rows = offs_m[:, None].to(tl.int64) * (K // 32)
             tl.store(s_raw_ptr + s_rows + offs_s[None, :], xs, mask=s_mask)
-
-    # Disjoint padding region: rows in [2*M, SM) are never written above.
-    if (pid_m + 1) * BLOCK_M > 2 * M:
-        pad_r = offs_m
+    else:
+        # Disjoint padding region: rows in [2*M, SM) are never written above.
+        pad_pid = PAD_BASE + (raw_pid - N_ACT)
+        pad_r = pad_pid * BLOCK_M + tl.arange(0, BLOCK_M)
         pad_s_mask = (pad_r >= 2 * M)[:, None] & s_cols_ok
         tl.store(
             s_shuf_ptr + _shuffled_scale_offsets(pad_r, offs_s, SN8),
@@ -189,23 +190,101 @@ def resq_quantize_preshuffled(
     packed = torch.empty((p_rows, k // 2), dtype=torch.uint8, device=x.device)
     sm = ((m2 + 255) // 256) * 256
     sn = ((ks + 7) // 8) * 8
+    n_act = triton.cdiv(m, _BLOCK_M)
+    pad_base = m2 // _BLOCK_M
     if ks == sn:
-        # Every column is covered by the kernel's disjoint active+pad row blocks:
-        # zero extra fill_ / zero_ kernel launches!
+        # Compact grid: launch only the active blocks [0, n_act) plus the <=8
+        # padding blocks [pad_base, sm//32), skipping the idle middle half.
         scale_shuf = torch.empty((sm, sn), dtype=torch.uint8, device=x.device)
-        grid_m = sm // _BLOCK_M
+        n_pad = (sm // _BLOCK_M) - pad_base
+        grid_m = n_act + n_pad
     else:
         if p_rows > m2:
             packed[m2:].zero_()
         scale_shuf = torch.full((sm, sn), 0x7F, dtype=torch.uint8, device=x.device)
-        grid_m = triton.cdiv(m, _BLOCK_M)
+        grid_m = n_act
     raw_s = torch.empty((m, ks), dtype=torch.uint8, device=x.device) if need_raw_main_scale else scale_shuf
     grid = (grid_m, triton.cdiv(k, _BLOCK_K))
     _resq_quant_shuffled_kernel[grid](
         x, packed, scale_shuf, raw_s, m, p_rows if ks == sn else m2, k, sn // 8, x.stride(0),
+        n_act, pad_base,
         WRITE_RAW=need_raw_main_scale, BLOCK_M=_BLOCK_M, BLOCK_K=_BLOCK_K,
     )
     return packed, scale_shuf, (raw_s if need_raw_main_scale else None)
+
+
+@triton.jit
+def _pack_2way_pad_kernel(
+    d0_ptr, d1_ptr, out_ptr, M, N0, N_TOT,
+    s0_m, s1_m,
+    BLOCK_N: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)
+    c_ok = cols < N_TOT
+    if row >= M:
+        tl.store(out_ptr + row * N_TOT + cols, tl.zeros((BLOCK_N,), dtype=tl.bfloat16), mask=c_ok)
+        return
+    in_0 = cols < N0
+    v0 = tl.load(d0_ptr + row * s0_m + cols, mask=c_ok & in_0, other=0.0).to(tl.bfloat16)
+    v1 = tl.load(d1_ptr + row * s1_m + (cols - N0), mask=c_ok & (~in_0), other=0.0).to(tl.bfloat16)
+    tl.store(out_ptr + row * N_TOT + cols, tl.where(in_0, v0, v1), mask=c_ok)
+
+
+@triton.jit
+def _pack_3way_pad_kernel(
+    d0_ptr, d1_ptr, d2_ptr, out_ptr, M, N0, N01, N_TOT,
+    s0_m, s1_m, s2_m,
+    BLOCK_N: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)
+    c_ok = cols < N_TOT
+    if row >= M:
+        tl.store(out_ptr + row * N_TOT + cols, tl.zeros((BLOCK_N,), dtype=tl.bfloat16), mask=c_ok)
+        return
+    in_0 = cols < N0
+    in_1 = (cols >= N0) & (cols < N01)
+    in_2 = cols >= N01
+    v0 = tl.load(d0_ptr + row * s0_m + cols, mask=c_ok & in_0, other=0.0).to(tl.bfloat16)
+    v1 = tl.load(d1_ptr + row * s1_m + (cols - N0), mask=c_ok & in_1, other=0.0).to(tl.bfloat16)
+    v2 = tl.load(d2_ptr + row * s2_m + (cols - N01), mask=c_ok & in_2, other=0.0).to(tl.bfloat16)
+    val = tl.where(in_0, v0, tl.where(in_1, v1, v2))
+    tl.store(out_ptr + row * N_TOT + cols, val, mask=c_ok)
+
+
+def pack_merged_dys_padded(dys: tuple[torch.Tensor, ...], sizes: tuple[int, ...], m: int, rows: int) -> torch.Tensor:
+    """Single-kernel vectorized BF16 column concat + tail zero-padding for merged backward."""
+    n_tot = sum(sizes)
+    dev = dys[0].device
+    if len(dys) == 2 and all(d.stride(-1) == 1 for d in dys):
+        d0 = dys[0].reshape(m, sizes[0])
+        d1 = dys[1].reshape(m, sizes[1])
+        out = torch.empty((rows, n_tot), dtype=torch.bfloat16, device=dev)
+        BN = 1024
+        _pack_2way_pad_kernel[(rows, triton.cdiv(n_tot, BN))](
+            d0, d1, out, m, sizes[0], n_tot, d0.stride(0), d1.stride(0), BLOCK_N=BN, num_warps=4,
+        )
+        return out
+    if len(dys) == 3 and all(d.stride(-1) == 1 for d in dys):
+        d0 = dys[0].reshape(m, sizes[0])
+        d1 = dys[1].reshape(m, sizes[1])
+        d2 = dys[2].reshape(m, sizes[2])
+        out = torch.empty((rows, n_tot), dtype=torch.bfloat16, device=dev)
+        BN = 1024
+        _pack_3way_pad_kernel[(rows, triton.cdiv(n_tot, BN))](
+            d0, d1, d2, out, m, sizes[0], sizes[0] + sizes[1], n_tot,
+            d0.stride(0), d1.stride(0), d2.stride(0), BLOCK_N=BN, num_warps=4,
+        )
+        return out
+    out = torch.empty((rows, n_tot), dtype=torch.bfloat16, device=dev)
+    if rows > m:
+        out[m:].zero_()
+    col = 0
+    for d, sz in zip(dys, sizes):
+        out[:m, col : col + sz].copy_(d.reshape(m, sz))
+        col += sz
+    return out
 
 
 from aiter.ops.triton._triton_kernels.common.pid_preprocessing import (

@@ -2844,10 +2844,10 @@ class RLTrainer:
         # Closed-loop sequence & KV-pressure admission: keep ~336 active sequences
         # per replica and cap total pipeline depth (~2.6x quota) so decode stays
         # compute-saturated while cross-step KV recompute volume stays small.
-        default_seq_budget = min(max_seqs, 336)
+        default_seq_budget = min(max_seqs, 352)
         seq_budget = int(os.environ.get("LUMENRL_PARTIAL_SEQ_BUDGET", str(default_seq_budget)) or default_seq_budget)
         refill_threshold = max(g, seq_budget - 3 * g)
-        kv_ceiling = float(os.environ.get("LUMENRL_PARTIAL_KV_CEIL", "0.65") or 0.65)
+        kv_ceiling = float(os.environ.get("LUMENRL_PARTIAL_KV_CEIL", "0.68") or 0.68)
         cfg_lag = int(getattr(acfg, "partial_max_lag_steps", 6) or 6)
         max_lag_steps = max(1, int(os.environ.get("LUMENRL_PARTIAL_MAX_LAG", str(cfg_lag)) or cfg_lag))
 
@@ -2921,16 +2921,21 @@ class RLTrainer:
             if n_ready_valid >= train_prompts:
                 return
             _refresh_live_loads(force_poll=force)
-            # Bound multi-age pipeline depth (~2.6x quota) so paused_inflight stays
-            # around ~40-50 groups (minimal cross-step KV recompute & max_lag <= 3).
-            max_inflight_groups = max(num_servers * 16, int(train_prompts * 2.6) - len(ready))
+            # Govern concurrency directly via per-replica live_seqs (<=352) and
+            # kv_ceiling (<0.68) so early-training low valid-group rates (~35% on
+            # Base) never starve replicas; keep a 96-group/replica safety guard.
+            max_inflight_groups = num_servers * 96
+            refill_replicas = {
+                s_i for s_i in range(num_servers)
+                if force or live_seqs[s_i] <= refill_threshold
+            }
+            if not refill_replicas:
+                return
             added_any = False
             while len(in_flight) < max_inflight_groups:
                 eligible = [
-                    s_i for s_i in range(num_servers)
-                    if kv_ratios[s_i] < kv_ceiling
-                    and live_seqs[s_i] + g <= seq_budget
-                    and (force or added_any or live_seqs[s_i] <= refill_threshold)
+                    s_i for s_i in refill_replicas
+                    if kv_ratios[s_i] < kv_ceiling and live_seqs[s_i] + g <= seq_budget
                 ]
                 if not eligible:
                     break
