@@ -294,9 +294,29 @@ class ATOMRayServer:
                     else:
                         grouped_prompts_s.append(p_ids)
                         grouped_counts_s.append(1)
+                val_seq_cap = max(1, int(os.environ.get("LUMENRL_PARTIAL_VAL_SEQ_CAP", "192") or 192))
+                active_val_seqs = 0
+                val_cond = asyncio.Condition()
+
+                async def _run_val_group(idx: int, p_ids: list[int], cnt: int) -> list[dict[str, Any]]:
+                    nonlocal active_val_seqs
+                    need = min(int(cnt), val_seq_cap)
+                    async with val_cond:
+                        while active_val_seqs > 0 and active_val_seqs + need > val_seq_cap:
+                            await val_cond.wait()
+                        active_val_seqs += need
+                    try:
+                        return await self.generate_group(
+                            f"batch-{idx}-{uuid4().hex[:8]}", p_ids, cnt, sampling_params
+                        )
+                    finally:
+                        async with val_cond:
+                            active_val_seqs = max(0, active_val_seqs - need)
+                            val_cond.notify_all()
+
                 coros = [
-                    self.generate_group(f"batch-{uuid4().hex}", p_ids, cnt, sampling_params)
-                    for p_ids, cnt in zip(grouped_prompts_s, grouped_counts_s)
+                    _run_val_group(idx, p_ids, cnt)
+                    for idx, (p_ids, cnt) in enumerate(zip(grouped_prompts_s, grouped_counts_s))
                 ]
                 group_outs = await asyncio.gather(*coros)
                 return [item for sub in group_outs for item in sub]
