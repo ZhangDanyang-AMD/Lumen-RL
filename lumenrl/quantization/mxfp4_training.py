@@ -10,6 +10,7 @@ while keeping HuggingFace's split parameter names untouched for FSDP2 & sync.
 from __future__ import annotations
 
 import logging
+import os
 from types import MethodType
 
 import torch
@@ -125,26 +126,26 @@ def apply_mxfp4_training(model: nn.Module, cfg: MXFP4Config) -> nn.Module:
                 quantized_in_layer[leaf] = mod
                 n += 1
 
-        if all(k in quantized_in_layer for k in ("q_proj", "k_proj", "v_proj")):
-            _bind_merged_qkv(
-                quantized_in_layer["q_proj"],
-                quantized_in_layer["k_proj"],
-                quantized_in_layer["v_proj"],
-            )
-            fused_groups += 1
-        if all(k in quantized_in_layer for k in ("gate_proj", "up_proj")):
-            _bind_merged_gate_up(
-                quantized_in_layer["gate_proj"],
-                quantized_in_layer["up_proj"],
-            )
-            fused_groups += 1
+        if os.environ.get("LUMENRL_MXFP4_MERGE_PROJS", "0") == "1":
+            if all(k in quantized_in_layer for k in ("q_proj", "k_proj", "v_proj")):
+                _bind_merged_qkv(
+                    quantized_in_layer["q_proj"],
+                    quantized_in_layer["k_proj"],
+                    quantized_in_layer["v_proj"],
+                )
+                fused_groups += 1
+            if all(k in quantized_in_layer for k in ("gate_proj", "up_proj")):
+                _bind_merged_gate_up(
+                    quantized_in_layer["gate_proj"],
+                    quantized_in_layer["up_proj"],
+                )
+                fused_groups += 1
 
-    # Fuse RMSNorm and SwiGLU across the actor (100% bit-exact formula match to
-    # HF Qwen3RMSNorm & SiLU*up, eliminating ~4,700 unfused fp32 micro-kernels).
-    import os
+    # Optional fused RMSNorm / SwiGLU / RoPE (disabled by default for strict
+    # apples-to-apples precision comparisons against unmodified BF16 HF models).
     norm_cnt = mlp_cnt = 0
     rope_patched = False
-    if os.environ.get("LUMENRL_FUSED_ACTOR_OPS", "1") != "0":
+    if os.environ.get("LUMENRL_FUSED_ACTOR_OPS", "0") == "1":
         from lumenrl.quantization.mxfp4_kernels import (
             FusedRMSNormFn,
             FusedRoPEFn,

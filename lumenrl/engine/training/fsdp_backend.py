@@ -234,11 +234,12 @@ def _load_hf_model(model_name: str, torch_dtype: torch.dtype = torch.bfloat16) -
     model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
     _unify_param_dtype(model, torch_dtype, rank)
 
-    try:
-        from lumenrl.engine.training.packing import patch_lm_head_for_packing
-        patch_lm_head_for_packing(model)
-    except Exception as exc:
-        logger.warning("Chunked lm_head patch skipped: %s", exc)
+    if os.environ.get("LUMENRL_CHUNKED_LM_HEAD", "0") == "1":
+        try:
+            from lumenrl.engine.training.packing import patch_lm_head_for_packing
+            patch_lm_head_for_packing(model)
+        except Exception as exc:
+            logger.warning("Chunked lm_head patch skipped: %s", exc)
 
     model.gradient_checkpointing_enable(
         gradient_checkpointing_kwargs={"use_reentrant": False},

@@ -5,9 +5,11 @@ from __future__ import annotations
 import torch
 
 
-def test_ffd_packing_and_left_pad_trim_preserve_exact_tokens() -> None:
+def test_ffd_packing_and_left_pad_trim_preserve_exact_tokens(monkeypatch) -> None:
     from lumenrl.engine.training.fsdp_engine import FSDP2Engine
 
+    monkeypatch.setenv("LUMENRL_FFD_PACKING", "1")
+    monkeypatch.setenv("LUMENRL_TRIM_MICRO_PAD", "1")
     eng = FSDP2Engine.__new__(FSDP2Engine)
 
     B, S = 8, 128

@@ -2439,20 +2439,21 @@ class RLTrainer:
         # stops + aborts speculative tail groups as soon as a contiguous prefix
         # 0..K-1 yields `train_prompts` valid groups (exact same prefix distribution
         # as synchronous over-sampling, without wasting ~50% discarded completions).
+        acfg_top = getattr(self.config.policy.generation, "atom_cfg", None)
+        partial_env = os.environ.get("LUMENRL_PARTIAL_ROLLOUT", "").strip().lower()
+        if partial_env in ("1", "true", "yes"):
+            use_partial = True
+        elif partial_env in ("0", "false", "no"):
+            use_partial = False
+        else:
+            use_partial = bool(getattr(acfg_top, "partial_rollout", False))
+        use_streaming = os.environ.get("LUMENRL_ATOM_STREAMING_ROLLOUT", "0") in ("1", "true", "yes")
         if (
             getattr(self, "_ray_use_atom", False)
             and self._ray_rollout_mgr is not None
             and not want_r3
-            and os.environ.get("LUMENRL_ATOM_STREAMING_ROLLOUT", "1") != "0"
+            and (use_partial or use_streaming)
         ):
-            acfg = getattr(self.config.policy.generation, "atom_cfg", None)
-            partial_env = os.environ.get("LUMENRL_PARTIAL_ROLLOUT", "").strip().lower()
-            if partial_env in ("1", "true", "yes"):
-                use_partial = True
-            elif partial_env in ("0", "false", "no"):
-                use_partial = False
-            else:
-                use_partial = bool(getattr(acfg, "partial_rollout", False))
             if use_partial:
                 return self._collect_rollout_partial_atom(
                     step, g, train_prompts, gen_prompts, max_rounds, want_lp,
@@ -2461,6 +2462,7 @@ class RLTrainer:
             return self._collect_rollout_streaming_atom(
                 step, g, train_prompts, gen_prompts, max_rounds, want_lp,
             )
+        self._last_onpolicy_mask = None
 
         while kept_prompts < train_prompts and rounds < max_rounds:
             rounds += 1
@@ -4613,7 +4615,7 @@ class RLTrainer:
         on ``fsdp2`` with no sequence-level rejection sampling / batch-norm IS /
         KL-in-reward, so ``token_log_probs.detach()`` inside ``update_policy`` is
         mathematically identical to a separate ``compute_log_probs`` pass."""
-        if os.environ.get("LUMENRL_FUSE_ONPOLICY_OLD_LP", "1") == "0":
+        if os.environ.get("LUMENRL_FUSE_ONPOLICY_OLD_LP", "0") not in ("1", "true", "yes"):
             return False
         if str(getattr(self.config.policy, "training_backend", "")).lower() != "fsdp2":
             return False

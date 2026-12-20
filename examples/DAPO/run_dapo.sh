@@ -87,12 +87,8 @@ if [ "$MODE" = "atomfp8" ] || [ "$MODE" = "atom_fp8" ] || \
   elif [ "$MODE" = "atommxfp4" ] || [ "$MODE" = "atom_mxfp4" ]; then
     # MXFP4 numerics live in LumenRL (quantization.rollout/training); no Lumen
     # patches, and the config carries its own CUDA-graph/no-sleep settings.
-    # Default to /dev/shm weight sync on colocated ROCm to avoid cross-process
-    # hipIpcOpenMemHandle hangs and save 2 GiB/GPU IPC staging buffers.
     ATOM_BF16=1
     ATOM_MXFP4=1
-    export LUMENRL_GRAD_CKPT_STRIDE="${LUMENRL_GRAD_CKPT_STRIDE:-1}"
-    export LUMENRL_ATOM_SHM_WEIGHT_SYNC="${LUMENRL_ATOM_SHM_WEIGHT_SYNC:-1}"
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_mxfp4_longrun.yaml
   elif [ "${ATOM_DEBUG:-0}" = "1" ]; then
     CONFIG=examples/DAPO/configs/dapo_qwen3_8b_ray_atom_fp8_debug.yaml

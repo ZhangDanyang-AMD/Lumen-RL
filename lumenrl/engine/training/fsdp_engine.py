@@ -272,7 +272,7 @@ class FSDP2Engine(BaseEngine):
             set_reshard_after_forward,
         )
         step_w_ctx = mxfp4_step_weight_cache() if not forward_only else nullcontext()
-        keep_env = os.environ.get("LUMENRL_FSDP_KEEP_UNSHARDED_ACROSS_MICROS", "auto").strip().lower()
+        keep_env = os.environ.get("LUMENRL_FSDP_KEEP_UNSHARDED_ACROSS_MICROS", "0").strip().lower()
         defer_grad_env = os.environ.get("LUMENRL_FSDP_DEFER_GRAD_SYNC", "0").strip().lower()
         auto_keep = False
         if keep_env == "auto" and self.module is not None and torch.cuda.is_available():
@@ -539,7 +539,7 @@ class FSDP2Engine(BaseEngine):
             and data.get("attention_mask") is not None
             and data.get("position_ids") is None
             and s_full > 16
-            and os.environ.get("LUMENRL_TRIM_MICRO_PAD", "1") != "0"
+            and os.environ.get("LUMENRL_TRIM_MICRO_PAD", "0") == "1"
         )
 
         def build_bin(indices: list[int], seq_lens_all: list[int] | None) -> dict[str, Any]:
@@ -587,7 +587,7 @@ class FSDP2Engine(BaseEngine):
                 if am is not None
                 else [s_full] * total
             )
-            use_ffd = not forward_only and os.environ.get("LUMENRL_FFD_PACKING", "1") != "0"
+            use_ffd = not forward_only and os.environ.get("LUMENRL_FFD_PACKING", "0") == "1"
             if use_ffd:
                 order = sorted(range(total), key=lambda i: -int(seq_lens[i]))
                 bins: list[list[int]] = []
