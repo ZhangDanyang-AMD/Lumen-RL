@@ -184,6 +184,11 @@ else
 fi
 CONFIG="${CONFIG_OVERRIDE:-$CONFIG}"
 
+if [ "${BCSC_ENABLE:-0}" = "1" ] || [ "${BCSC_ENABLE:-false}" = "true" ]; then
+  export LUMENRL_BCSC_ENABLE=1
+  EXTRA_ARGS+=(quantization.rollout_correction.bcsc_enabled=true)
+fi
+
 # Same flags as Megatron-LM examples/qwen3/train_qwen3.sh ENABLE_MORI=true.
 if [ "${ENABLE_MORI:-false}" = "true" ] || [ "${ENABLE_MORI:-0}" = "1" ]; then
   export MORI_SHMEM_LOG_LEVEL="${MORI_SHMEM_LOG_LEVEL:-INFO}"

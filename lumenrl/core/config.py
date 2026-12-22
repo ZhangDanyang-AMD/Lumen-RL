@@ -646,6 +646,13 @@ class RolloutCorrectionConfig:
     # Bypass mode: set pi_old = pi_rollout, skip old_log_prob computation
     bypass_mode: bool = False
     loss_type: str = "ppo_clip"         # "ppo_clip" | "reinforce" (bypass mode only)
+    # Bregman Score & Log-Partition Centering (BCSC) switch (opt-in, off by default;
+    # also controllable via LUMENRL_BCSC_ENABLE=1).
+    bcsc_enabled: bool = False
+    bcsc_eps_hw: float = 20.0
+    bcsc_tau: float = 5.0
+    bcsc_rho_bound: float = 1.50
+    bcsc_group_size: int = 0            # 0 = auto-infer from algorithm num_generations
 
     def __post_init__(self) -> None:
         # Numbers from YAML reach the parsers as strings, which is what the

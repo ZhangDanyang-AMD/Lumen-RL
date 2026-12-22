@@ -107,6 +107,10 @@ quantization:
     rollout_is: token
     rollout_is_threshold: 2.0
     rollout_is_batch_normalize: false
+    bcsc_enabled: false
+    bcsc_eps_hw: 20.0
+    bcsc_tau: 5.0
+    bcsc_rho_bound: 1.50
 
 reward:
   type: function

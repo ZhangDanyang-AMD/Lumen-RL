@@ -601,6 +601,17 @@ def compute_rollout_correction_and_add_to_batch(
 
     old_w, roll_w, mask_w, mask_key = _clean_batch_logprobs(batch)
 
+    from lumenrl.algorithms.bregman_score_centering import (
+        bcsc_centered_reference_logprobs,
+        get_bcsc_params,
+        is_bcsc_enabled,
+    )
+    if is_bcsc_enabled(rcfg):
+        eps_hw, tau, _, _ = get_bcsc_params(rcfg)
+        old_w = bcsc_centered_reference_logprobs(
+            old_w, roll_w, mask_w, eps_hw=eps_hw, tau=tau,
+        )
+
     is_weights, modified_mask, metrics = compute_rollout_correction_and_rejection_mask(
         old_log_prob=old_w,
         rollout_log_prob=roll_w,
@@ -870,3 +881,20 @@ def preset_bypass_pg_geo_rs_token_tis(
 
 def preset_disabled() -> RolloutCorrectionConfig:
     return RolloutCorrectionConfig()
+
+
+def preset_bregman_score_centering(
+    is_threshold: float = 2.0,
+    eps_hw: float = 20.0,
+    tau: float = 5.0,
+    rho_bound: float = 1.50,
+) -> RolloutCorrectionConfig:
+    """Bregman Score & Log-Partition Centering (BCSC) with residual token TIS."""
+    return RolloutCorrectionConfig(
+        rollout_is="token",
+        rollout_is_threshold=str(is_threshold),
+        bcsc_enabled=True,
+        bcsc_eps_hw=eps_hw,
+        bcsc_tau=tau,
+        bcsc_rho_bound=rho_bound,
+    )

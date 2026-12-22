@@ -3870,6 +3870,36 @@ class RLTrainer:
             token_log_probs = unpack_log_probs(
                 flat_lp, packed.cu_seqlens, packed.seq_lens, sequences.shape[1],
             )
+
+            from lumenrl.algorithms.bregman_score_centering import (
+                bregman_score_centering_transform,
+                get_bcsc_params,
+                is_bcsc_enabled,
+            )
+            _rc_local = getattr(self.config.quantization, "rollout_correction", None)
+            if (
+                is_bcsc_enabled(_rc_local)
+                and _resp is not None
+                and "old_log_probs" in batch.tensors
+                and batch.tensors.get("rollout_log_probs") is not None
+                and "advantages" in batch.tensors
+            ):
+                _eps_hw, _tau, _rho_b, _ = get_bcsc_params(_rc_local, default_group_size=1)
+                _L_loc = token_log_probs.shape[-1]
+                _rm_loc = _resp[..., :_L_loc].float()
+                token_log_probs, _c_old_loc, _, _ = bregman_score_centering_transform(
+                    token_log_probs,
+                    batch.tensors["old_log_probs"][..., :_L_loc],
+                    batch.tensors["rollout_log_probs"][..., :_L_loc],
+                    batch.tensors["advantages"][..., :_L_loc] if batch.tensors["advantages"].dim() > 1 else batch.tensors["advantages"].unsqueeze(-1).expand_as(token_log_probs),
+                    _rm_loc,
+                    eps_hw=_eps_hw,
+                    tau=_tau,
+                    rho_bound=_rho_b,
+                    group_size=1,
+                )
+                batch.tensors["old_log_probs"] = _c_old_loc
+
             batch.tensors["log_probs"] = token_log_probs
 
             # Mismatch KL: divergence between the *rollout* policy (vLLM
@@ -4147,10 +4177,21 @@ class RLTrainer:
             # --- Extended rollout correction: IS weights + rejection sampling ---
             _rc_metrics = {}
             _rollout_lp = batch.tensors.get("rollout_log_probs", batch.tensors.get("fp8_logprobs"))
-            _rc_want = (_rc_cfg.rollout_is or _rc_cfg.rollout_rs or _bypass_mode) and "old_log_probs" in batch.tensors and _rollout_lp is not None
+            from lumenrl.algorithms.bregman_score_centering import (
+                apply_bcsc_group_advantage_and_is_calibration,
+                get_bcsc_params,
+                is_bcsc_enabled,
+            )
+            _bcsc_local = is_bcsc_enabled(_rc_cfg)
+            _rc_want = (_rc_cfg.rollout_is or _rc_cfg.rollout_rs or _bypass_mode or _bcsc_local) and "old_log_probs" in batch.tensors and _rollout_lp is not None
             if _rc_want:
                 from lumenrl.algorithms.rollout_correction import compute_rollout_correction_and_add_to_batch
                 batch, _rc_metrics = compute_rollout_correction_and_add_to_batch(batch, _rc_cfg)
+            if _bcsc_local and _rollout_lp is not None:
+                _eps_hw, _tau, _, _gs = get_bcsc_params(_rc_cfg, default_group_size=_algo_num_generations(self.config))
+                apply_bcsc_group_advantage_and_is_calibration(
+                    batch.tensors, eps_hw=_eps_hw, tau=_tau, group_size=_gs,
+                )
 
             # --- Seqlen balanced partitioning ---
             # (verl/utils/seqlen_balancing.py, verl/trainer/ppo/ray_trainer.py L1098-1165)
@@ -4979,6 +5020,19 @@ class RLTrainer:
                     self.config.policy.max_token_len_per_gpu
                 ),
             }
+            from lumenrl.algorithms.bregman_score_centering import (
+                bcsc_centered_reference_logprobs,
+                get_bcsc_params,
+                is_bcsc_enabled,
+            )
+            _bcsc_ray = is_bcsc_enabled(_rc_cfg_ray)
+            if _bcsc_ray:
+                _b_eps, _b_tau, _b_rho, _b_gs = get_bcsc_params(_rc_cfg_ray, default_group_size=num_generations)
+                batch_meta["bcsc_enabled"] = True
+                batch_meta["bcsc_eps_hw"] = _b_eps
+                batch_meta["bcsc_tau"] = _b_tau
+                batch_meta["bcsc_rho_bound"] = _b_rho
+                batch_meta["bcsc_group_size"] = _b_gs
             if _fuse_old_lp:
                 from lumenrl.algorithms.rollout_correction import _parse_rollout_is_threshold
                 batch_meta["fuse_onpolicy_old_lp"] = True
@@ -5003,7 +5057,7 @@ class RLTrainer:
             _rc_metrics_ray = {}
             _position_mismatch_metrics = {}
             _rlp_ray = batch.tensors.get("rollout_log_probs", batch.tensors.get("fp8_logprobs"))
-            _rc_want_ray = (_rc_cfg_ray.rollout_is or _rc_cfg_ray.rollout_rs or _bypass_ray) and "old_log_probs" in batch.tensors and _rlp_ray is not None
+            _rc_want_ray = (_rc_cfg_ray.rollout_is or _rc_cfg_ray.rollout_rs or _bypass_ray or _bcsc_ray) and "old_log_probs" in batch.tensors and _rlp_ray is not None
             _r3_verify_metrics: dict[str, float] = {}
             if self._r3_print_train_rollout_mismatch and "old_log_probs" in batch.tensors and _rlp_ray is not None:
                 _r3_verify_metrics = self._r3_verify_old_vs_rollout(
@@ -5021,9 +5075,16 @@ class RLTrainer:
             if _rc_want_ray:
                 from lumenrl.algorithms.rollout_correction import compute_rollout_correction_and_add_to_batch
                 batch, _rc_metrics_ray = compute_rollout_correction_and_add_to_batch(batch, _rc_cfg_ray)
+                _olp_pos = old_log_probs
+                _rlp_pos = batch.tensors.get("rollout_log_probs", _rlp_ray)
+                if _bcsc_ray and old_log_probs is not None and _rlp_pos is not None:
+                    _b_eps, _b_tau, _, _ = get_bcsc_params(_rc_cfg_ray, default_group_size=num_generations)
+                    _olp_pos = bcsc_centered_reference_logprobs(
+                        old_log_probs, _rlp_pos, response_mask, eps_hw=_b_eps, tau=_b_tau,
+                    )
                 _position_mismatch_metrics = self._mismatch_by_response_position(
-                    old_log_probs,
-                    _rlp_ray,
+                    _olp_pos,
+                    _rlp_pos,
                     response_mask,
                 )
             adv_time = time.time() - adv_t0

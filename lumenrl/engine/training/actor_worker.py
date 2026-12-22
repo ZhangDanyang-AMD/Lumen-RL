@@ -498,6 +498,24 @@ class LumenActorWorker(BaseWorker):
             return self._engine.engine_update_policy(batch)
 
         data: dict[str, Any] = {k: v for k, v in batch.tensors.items()}
+        self._pol_meta = dict(batch.meta)
+
+        rc_cfg = get_nested_config(self.config, "quantization.rollout_correction", default=None)
+        from lumenrl.algorithms.bregman_score_centering import (
+            apply_bcsc_group_advantage_and_is_calibration,
+            get_bcsc_params,
+            is_bcsc_enabled,
+        )
+        if is_bcsc_enabled(rc_cfg) or is_bcsc_enabled(self._pol_meta):
+            algo_name_u = str(self._pol_meta.get("algorithm", "dapo")).lower()
+            algo_cfg_u = self._pol_meta.get("algo_config", {}) or {}
+            sub_u = algo_cfg_u.get(algo_name_u) if isinstance(algo_cfg_u.get(algo_name_u), dict) else {}
+            def_gs = int(sub_u.get("num_generations", algo_cfg_u.get("num_generations", 16)) or 16)
+            eps_hw, tau, _, gs = get_bcsc_params(rc_cfg if rc_cfg is not None else self._pol_meta, default_group_size=def_gs)
+            apply_bcsc_group_advantage_and_is_calibration(
+                data, eps_hw=eps_hw, tau=tau, group_size=gs,
+            )
+
         # per-row ragged payloads (R3 rollout routing); the engine slices these
         # with the rows when it forms micro-batches.
         data.update(batch.ragged)
@@ -517,7 +535,6 @@ class LumenActorWorker(BaseWorker):
             data["max_token_len_per_gpu"] = max_tok
         else:
             data["micro_batch_size"] = 1
-        self._pol_meta = dict(batch.meta)
         if not getattr(self, "_logged_norm", False):
             self._logged_norm = True
             self._log.info(
@@ -630,6 +647,30 @@ class LumenActorWorker(BaseWorker):
         elif adv.shape[-1] != L:
             adv = adv[..., :L]
 
+        rc_cfg_loss = get_nested_config(self.config, "quantization.rollout_correction", default=None)
+        from lumenrl.algorithms.bregman_score_centering import (
+            bregman_score_centering_transform,
+            get_bcsc_params,
+            is_bcsc_enabled,
+        )
+        bcsc_on = is_bcsc_enabled(rc_cfg_loss) or is_bcsc_enabled(meta)
+        raw_token_lp = token_log_probs
+        raw_old_lp = old_logp
+        if bcsc_on and data.get("rollout_log_probs") is not None and mask is not None:
+            eps_hw, tau, rho_bound, _ = get_bcsc_params(rc_cfg_loss if rc_cfg_loss is not None else meta, default_group_size=1)
+            rlp_bcsc = data["rollout_log_probs"].to(dev)[..., :L]
+            token_log_probs, old_logp, _, _ = bregman_score_centering_transform(
+                token_log_probs,
+                old_logp,
+                rlp_bcsc,
+                adv,
+                mask,
+                eps_hw=eps_hw,
+                tau=tau,
+                rho_bound=rho_bound,
+                group_size=1,
+            )
+
         algo_cfg_full = meta.get("algo_config", {}) or {}
         _sub = algo_cfg_full.get(algo_name)
         _sub = _sub if isinstance(_sub, dict) else {}
@@ -685,7 +726,7 @@ class LumenActorWorker(BaseWorker):
         ref_logp = data.get("ref_log_probs")
         if kl_c > 0.0 and ref_logp is not None:
             ref_logp = ref_logp.to(dev)[..., :L]
-            loss = loss + kl_c * kl_penalty(token_log_probs, ref_logp, mask=mask)
+            loss = loss + kl_c * kl_penalty(raw_token_lp, ref_logp, mask=mask)
 
         # KL diagnostics (verl-aligned, detached, over response tokens). Return
         # per-micro SUM + token COUNT (not a per-sequence mean): the controller
@@ -703,7 +744,12 @@ class LumenActorWorker(BaseWorker):
                 rlp = data.get("rollout_log_probs")
                 if rlp is not None:
                     rlp = rlp.to(dev)[..., :L]
-                    delta = (rlp - token_log_probs) * mask
+                    if bcsc_on:
+                        rlp_eval = torch.where((rlp == 0.0) & (mask > 0), raw_old_lp.detach(), rlp)
+                        delta = (rlp_eval - token_log_probs) * mask
+                        out_metrics["raw_hw_kl_sum"] = float(((rlp_eval - raw_token_lp) * mask).sum())
+                    else:
+                        delta = (rlp - token_log_probs) * mask
                     out_metrics["rollout_corr_kl_sum"] = float(delta.sum())
                     out_metrics["rollout_corr_kl_tok"] = tok
                     out_metrics.update(self._mismatch_metrics(delta, mask, tok))
