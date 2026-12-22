@@ -105,6 +105,68 @@ def test_bcsc_rollout_correction_and_group_advantage_calibration(monkeypatch):
     assert float(cal_adv.mean(dim=1).abs().max().item()) < 1e-6
 
 
+def test_bcsc_surgical_ablation_modes_B_vs_C_vs_detach():
+    """Verify Arm B (full: L_anchor - H_theta), Arm C (anchor_only: L_anchor), and detach_partition:
+    1) At anchor theta == theta_old: ratio == 1.0 identically for B, C, and detach_partition;
+       gradients differ between B and C (Score-Centered vs uncentered), while detach_partition == C gradient!
+    2) Away from anchor (theta != theta_old): H_theta != 0, so B and detach_partition share identical
+       forward log-ratio / clip fraction while differing from C; and B's gradient includes -grad H_theta!
+    """
+    torch.manual_seed(2026)
+    B, L, V = 4, 16, 32
+    logits_old = torch.randn(B, L, V, dtype=torch.float64)
+    logits_q = logits_old + 0.25 * torch.randn(B, L, V, dtype=torch.float64)
+    y = torch.randint(0, V, (B, L))
+    mask = torch.ones(B, L, dtype=torch.float64)
+    adv = torch.randn(B, L, dtype=torch.float64)
+
+    o_y = F.log_softmax(logits_old, dim=-1).gather(-1, y.unsqueeze(-1)).squeeze(-1).detach()
+    b_y = F.log_softmax(logits_q, dim=-1).gather(-1, y.unsqueeze(-1)).squeeze(-1).detach()
+
+    # --- Check 1: At anchor theta == theta_old ---
+    logits_a = logits_old.clone().requires_grad_(True)
+    l_a = F.log_softmax(logits_a, dim=-1).gather(-1, y.unsqueeze(-1)).squeeze(-1)
+
+    lp_B, old_B, _, _ = bregman_score_centering_transform(l_a, o_y, b_y, adv, mask, mode="full")
+    lp_C, old_C, _, _ = bregman_score_centering_transform(l_a, o_y, b_y, adv, mask, mode="anchor_only")
+    lp_D, old_D, _, _ = bregman_score_centering_transform(l_a, o_y, b_y, adv, mask, mode="detach_partition")
+
+    # Anchor ratios are ALL identically 1.0!
+    assert float((lp_B - old_B).abs().max().item()) < 1e-12
+    assert float((lp_C - old_C).abs().max().item()) < 1e-12
+    assert float((lp_D - old_D).abs().max().item()) < 1e-12
+    assert float((old_B - old_C).abs().max().item()) == 0.0
+
+    (g_B,) = torch.autograd.grad((lp_B * adv).sum(), logits_a, retain_graph=True)
+    (g_C,) = torch.autograd.grad((lp_C * adv).sum(), logits_a, retain_graph=True)
+    (g_D,) = torch.autograd.grad((lp_D * adv).sum(), logits_a)
+
+    # B vs C gradients genuinely differ (by the Score-Centering Jacobian factor), while D == C at anchor!
+    assert float((g_B - g_C).abs().max().item()) > 1e-3
+    assert float((g_D - g_C).abs().max().item()) < 1e-12
+
+    # --- Check 2: At updated checkpoint theta_new != theta_old ---
+    logits_new = (logits_old + 0.35 * torch.randn(B, L, V, dtype=torch.float64)).requires_grad_(True)
+    l_new = F.log_softmax(logits_new, dim=-1).gather(-1, y.unsqueeze(-1)).squeeze(-1)
+
+    lp_B2, old_B2, _, _ = bregman_score_centering_transform(l_new, o_y, b_y, adv, mask, mode="full")
+    lp_C2, old_C2, _, _ = bregman_score_centering_transform(l_new, o_y, b_y, adv, mask, mode="anchor_only")
+    lp_D2, old_D2, _, _ = bregman_score_centering_transform(l_new, o_y, b_y, adv, mask, mode="detach_partition")
+
+    ratio_B2 = torch.exp(lp_B2 - old_B2)
+    ratio_C2 = torch.exp(lp_C2 - old_C2)
+    ratio_D2 = torch.exp(lp_D2 - old_D2)
+
+    # Away from anchor: B and D have identical forward ratios, and differ from C!
+    assert float((ratio_B2 - ratio_D2).abs().max().item()) < 1e-12
+    assert float((ratio_B2 - ratio_C2).abs().max().item()) > 1e-3
+
+    # And B vs D gradients differ away from anchor because -H_theta contributes gradient in B!
+    (g_B2,) = torch.autograd.grad((ratio_B2 * adv).sum(), logits_new, retain_graph=True)
+    (g_D2,) = torch.autograd.grad((ratio_D2 * adv).sum(), logits_new)
+    assert float((g_B2 - g_D2).abs().max().item()) > 1e-3
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

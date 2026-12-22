@@ -650,6 +650,7 @@ class LumenActorWorker(BaseWorker):
         rc_cfg_loss = get_nested_config(self.config, "quantization.rollout_correction", default=None)
         from lumenrl.algorithms.bregman_score_centering import (
             bregman_score_centering_transform,
+            get_bcsc_mode,
             get_bcsc_params,
             is_bcsc_enabled,
         )
@@ -657,7 +658,9 @@ class LumenActorWorker(BaseWorker):
         raw_token_lp = token_log_probs
         raw_old_lp = old_logp
         if bcsc_on and data.get("rollout_log_probs") is not None and mask is not None:
-            eps_hw, tau, rho_bound, _ = get_bcsc_params(rc_cfg_loss if rc_cfg_loss is not None else meta, default_group_size=1)
+            src_cfg = rc_cfg_loss if rc_cfg_loss is not None else meta
+            eps_hw, tau, rho_bound, _ = get_bcsc_params(src_cfg, default_group_size=1)
+            bcsc_mode = get_bcsc_mode(src_cfg)
             rlp_bcsc = data["rollout_log_probs"].to(dev)[..., :L]
             token_log_probs, old_logp, _, _ = bregman_score_centering_transform(
                 token_log_probs,
@@ -669,6 +672,7 @@ class LumenActorWorker(BaseWorker):
                 tau=tau,
                 rho_bound=rho_bound,
                 group_size=1,
+                mode=bcsc_mode,
             )
 
         algo_cfg_full = meta.get("algo_config", {}) or {}

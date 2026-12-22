@@ -53,6 +53,20 @@ def is_bcsc_enabled(rc_cfg_or_meta: Any = None) -> bool:
     return bool(getattr(rc_cfg_or_meta, "bcsc_enabled", False))
 
 
+def get_bcsc_mode(rc_cfg_or_meta: Any = None) -> str:
+    """Resolve BCSC ablation mode: ``'full'`` (Arm B), ``'anchor_only'`` (Arm C), or ``'detach_partition'``."""
+    env_mode = os.environ.get("LUMENRL_BCSC_MODE", "").strip().lower()
+    if env_mode in ("full", "anchor_only", "detach_partition"):
+        return env_mode
+    if isinstance(rc_cfg_or_meta, dict):
+        m = str(rc_cfg_or_meta.get("bcsc_mode", "full")).strip().lower()
+        return m if m in ("full", "anchor_only", "detach_partition") else "full"
+    if rc_cfg_or_meta is not None:
+        m = str(getattr(rc_cfg_or_meta, "bcsc_mode", "full")).strip().lower()
+        return m if m in ("full", "anchor_only", "detach_partition") else "full"
+    return "full"
+
+
 def get_bcsc_params(rc_cfg_or_meta: Any = None, default_group_size: int = 16) -> tuple[float, float, float, int]:
     """Return ``(eps_hw, tau, rho_bound, group_size)`` with env overrides taking precedence."""
     eps_hw = 20.0
@@ -181,8 +195,15 @@ def bregman_score_centering_transform(
     tau: float = 5.0,
     rho_bound: float = 1.50,
     group_size: int = 1,
+    mode: str = "full",
 ) -> tuple[Tensor, Tensor, Tensor, dict[str, Tensor]]:
     r"""Differentiable Bregman Score & Log-Partition Centering transform on a micro-batch.
+
+    Supports exact surgical ablation across three modes sharing identical ``L_anchor``
+    and identical group-advantage weights ``w_i``:
+      - ``mode="full"`` (Arm B): ``l_PPO = L_anchor(theta) - H_theta``
+      - ``mode="anchor_only"`` (Arm C): ``l_PPO = L_anchor(theta)`` (no partition term ``H_theta``)
+      - ``mode="detach_partition"``: ``l_PPO = L_anchor(theta) - H_theta.detach()`` (ratio value only)
 
     Returns ``(centered_token_logp, centered_old_logp, centered_advantages, diag_tensors)``.
     """
@@ -225,7 +246,16 @@ def bregman_score_centering_transform(
         Z_old = p_old * torch.exp(shift_tok) + rho * (1.0 - p_old)
         log_Z_theta = torch.log(torch.clamp(Z_theta, min=1e-12)) - torch.log(torch.clamp(Z_old, min=1e-12)).detach()
 
-    centered_token_logp = l_t + shift_tok - log_Z_theta
+    L_anchor = l_t + shift_tok
+    if mode == "anchor_only":
+        centered_token_logp = L_anchor
+        H_eff = torch.zeros_like(log_Z_theta)
+    elif mode == "detach_partition":
+        H_eff = log_Z_theta.detach()
+        centered_token_logp = L_anchor - H_eff
+    else:
+        H_eff = log_Z_theta
+        centered_token_logp = L_anchor - H_eff
     centered_old_logp = (o_t + shift_tok).detach()
 
     centered_token_logp = torch.where(mask_f > 0, centered_token_logp, l_t).to(token_log_probs.dtype)
@@ -250,6 +280,7 @@ def bregman_score_centering_transform(
         diag = {
             "bcsc_raw_kl_sum": raw_delta.sum(),
             "bcsc_new_kl_sum": new_delta.sum(),
+            "bcsc_H_abs_sum": (H_eff.detach().abs() * mask_f).sum(),
             "bcsc_tok": mask_f.sum(),
         }
 

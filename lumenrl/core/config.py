@@ -648,7 +648,12 @@ class RolloutCorrectionConfig:
     loss_type: str = "ppo_clip"         # "ppo_clip" | "reinforce" (bypass mode only)
     # Bregman Score & Log-Partition Centering (BCSC) switch (opt-in, off by default;
     # also controllable via LUMENRL_BCSC_ENABLE=1).
+    # bcsc_mode:
+    #   - "full": L_anchor(theta) - H_theta (full BCSC, Arm B)
+    #   - "anchor_only": L_anchor(theta) without partition term H_theta (Arm C ablation)
+    #   - "detach_partition": L_anchor(theta) - sg[H_theta] (gradient-only vs ratio-value ablation)
     bcsc_enabled: bool = False
+    bcsc_mode: str = "full"             # "full" | "anchor_only" | "detach_partition"
     bcsc_eps_hw: float = 20.0
     bcsc_tau: float = 5.0
     bcsc_rho_bound: float = 1.50
@@ -665,6 +670,11 @@ class RolloutCorrectionConfig:
             raise ValueError(
                 "rollout_is_seq_reduction must be 'sum' or 'mean', got "
                 f"{self.rollout_is_seq_reduction!r}"
+            )
+        if self.bcsc_mode not in ("full", "anchor_only", "detach_partition"):
+            raise ValueError(
+                "bcsc_mode must be 'full', 'anchor_only', or 'detach_partition', got "
+                f"{self.bcsc_mode!r}"
             )
 
 

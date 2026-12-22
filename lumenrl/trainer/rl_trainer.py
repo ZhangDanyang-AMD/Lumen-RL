@@ -3873,6 +3873,7 @@ class RLTrainer:
 
             from lumenrl.algorithms.bregman_score_centering import (
                 bregman_score_centering_transform,
+                get_bcsc_mode,
                 get_bcsc_params,
                 is_bcsc_enabled,
             )
@@ -3885,6 +3886,7 @@ class RLTrainer:
                 and "advantages" in batch.tensors
             ):
                 _eps_hw, _tau, _rho_b, _ = get_bcsc_params(_rc_local, default_group_size=1)
+                _mode_loc = get_bcsc_mode(_rc_local)
                 _L_loc = token_log_probs.shape[-1]
                 _rm_loc = _resp[..., :_L_loc].float()
                 token_log_probs, _c_old_loc, _, _ = bregman_score_centering_transform(
@@ -3897,6 +3899,7 @@ class RLTrainer:
                     tau=_tau,
                     rho_bound=_rho_b,
                     group_size=1,
+                    mode=_mode_loc,
                 )
                 batch.tensors["old_log_probs"] = _c_old_loc
 
@@ -5022,6 +5025,7 @@ class RLTrainer:
             }
             from lumenrl.algorithms.bregman_score_centering import (
                 bcsc_centered_reference_logprobs,
+                get_bcsc_mode,
                 get_bcsc_params,
                 is_bcsc_enabled,
             )
@@ -5029,6 +5033,7 @@ class RLTrainer:
             if _bcsc_ray:
                 _b_eps, _b_tau, _b_rho, _b_gs = get_bcsc_params(_rc_cfg_ray, default_group_size=num_generations)
                 batch_meta["bcsc_enabled"] = True
+                batch_meta["bcsc_mode"] = get_bcsc_mode(_rc_cfg_ray)
                 batch_meta["bcsc_eps_hw"] = _b_eps
                 batch_meta["bcsc_tau"] = _b_tau
                 batch_meta["bcsc_rho_bound"] = _b_rho
